@@ -242,9 +242,12 @@ class TournamentPanelMixin:
         if snap["current"]:
             playing = {snap["current"][0]: "W", snap["current"][1]: "B"}
         t = self._t_table
-        t.config(state="normal")
+        t.config(state="normal", cursor="arrow")
         t.delete("1.0", "end")
         self._clear_name_tips(t)
+        for tag in t.tag_names():
+            if tag.startswith("row_"):
+                t.tag_delete(tag)
         # The pawn marker is an image (or a glyph without PIL), not a Consolas
         # character, so a tab stop after it keeps the columns aligned
         f_txt = self._font(9)
@@ -283,6 +286,13 @@ class TournamentPanelMixin:
                 t.insert("end", f" {r['elo']:>5}", tag)
                 if r["elo_fixed"]:
                     t.insert("end", "*", "dim")
+            # Click a row for the engine's matches
+            line = int(t.index("end-1c").split(".")[0])
+            rt = f"row_{r['idx']}"
+            t.tag_add(rt, f"{line}.0", f"{line}.end")
+            t.tag_bind(rt, "<Button-1>", lambda e, n=r["name"]: self._open_engine_matches(n))
+            t.tag_bind(rt, "<Enter>", lambda e: self._t_table.config(cursor="hand2"))
+            t.tag_bind(rt, "<Leave>", lambda e: self._t_table.config(cursor="arrow"))
         t.config(state="disabled")
         self._fit_table_height(len(rows) + 1)
         if elo:
@@ -318,6 +328,110 @@ class TournamentPanelMixin:
             t.insert("end", e["reason"], "dim")
         t.config(state="disabled")
         t.yview_moveto(0.0)
+
+    # ── Matches of one engine (click its row in the standings) ──
+
+    def _open_engine_matches(self, name: str):
+        snap = self._last_tournament_snap
+        if not snap:
+            return
+        tk = self._tk
+        BG = "#1a1a1a"
+        row = next((r for r in snap["rows"] if r["name"] == name), None)
+        if row is None:
+            return
+        elo = snap.get("elo")
+        games = [e for e in reversed(snap["results"])   # oldest first
+                 if (e["type"] == "bye" and e["name"] == name) or
+                 (e["type"] == "game" and name in (e["white"], e["black"]))]
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Matches — {name}")
+        win.configure(bg=BG, padx=14, pady=12)
+        win.transient(self.root)
+        tk.Label(win, text=name, font=self._font(12, "bold"), fg="white", bg=BG,
+                 anchor="w").pack(fill="x")
+        info = (f"Rank {row['rank']} · {row['points']:g} pts · "
+                f"+{row['wins']} ={row['draws']} -{row['losses']}")
+        if elo:
+            i = elo["names"].index(name)
+            start, now = elo["history"][0][i], elo["history"][-1][i]
+            info += (f" · Elo {now:.0f} (fixed)" if elo["fixed"][i] else
+                     f" · Elo {now:.0f} ({now - start:+.0f} from {start:.0f})")
+        tk.Label(win, text=info, font=self._font(9), fg="#aaaaaa", bg=BG,
+                 anchor="w").pack(fill="x", pady=(0, 8))
+
+        tf = tk.Frame(win, bg="#111111")
+        tf.pack(fill="both", expand=True)
+        t = tk.Text(tf, font=self._font(9), bg="#111111", fg="#cccccc", relief="flat",
+                    wrap="none", padx=8, pady=6, highlightthickness=0, cursor="arrow",
+                    height=min(22, len(games) + 3))
+        sb = tk.Scrollbar(tf, command=t.yview)
+        t.config(yscrollcommand=sb.set)
+        if len(games) > 19:
+            sb.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        for tag, color in (("hdr", "#777777"), ("dim", "#666666"), ("win", "#88ff44"),
+                           ("loss", "#ff7755"), ("draw", "#aaaaaa"), ("up", "#88ff44"),
+                           ("down", "#ff7755"), ("now", "#ffcc44")):
+            t.tag_config(tag, foreground=color)
+
+        W = max([8] + [len(e["black"] if e.get("white") == name else e.get("white", ""))
+                       for e in games if e["type"] == "game"])
+        W = min(W, 24)
+        hdr = f"{'Rnd':<4} {'Col':<4} {'Opponent':<{W}} {'Result':<7} {'Reason':<10}"
+        if elo:
+            hdr += f" {'Opp Elo':>7} {'Elo ±':>7} {'Elo':>5}"
+        t.insert("end", hdr, "hdr")
+        if not games:
+            t.insert("end", "\nNo games finished yet", "dim")
+        for e in games:
+            t.insert("end", f"\n{'R' + str(e['round']):<4} ")
+            if e["type"] == "bye":
+                t.insert("end", f"{'':<4} {'—':<{W}} ", "dim")
+                t.insert("end", f"{'bye':<7} {'+1 point':<10}", "dim")
+                continue
+            white = e["white"] == name
+            opp = e["black"] if white else e["white"]
+            opp = opp if len(opp) <= W else opp[:W - 1] + "…"
+            res = e["result"]
+            if res == "1/2-1/2":
+                txt, tag = "Draw", "draw"
+            elif (res == "1-0") == white:
+                txt, tag = "Won", "win"
+            else:
+                txt, tag = "Lost", "loss"
+            t.insert("end", f"{'W' if white else 'B':<4} {opp:<{W}} ")
+            t.insert("end", f"{txt:<7}", tag)
+            t.insert("end", f" {e['reason']:<10}", "dim")
+            if elo and e.get("elo"):
+                dw, db, rw, rb = e["elo"]
+                d, mine, theirs = (dw, rw, rb) if white else (db, rb, rw)
+                t.insert("end", f" {theirs:>7.0f} ")
+                if abs(d) < 0.05:
+                    t.insert("end", f"{'0':>7}", "dim")
+                else:
+                    t.insert("end", f"{d:>+7.1f}", "up" if d > 0 else "down")
+                t.insert("end", f" {mine + d:>5.0f}")
+        cur = snap.get("current")
+        if cur and name in cur:
+            opp = cur[1] if cur[0] == name else cur[0]
+            t.insert("end", f"\n{'now':<4} {'W' if cur[0] == name else 'B':<4} "
+                            f"{opp[:W]:<{W}} playing…", "now")
+        t.config(state="disabled", width=len(hdr) + 1)
+        if elo:
+            tk.Label(win, text="Opp Elo: the opponent's rating before the game · "
+                               "Elo: this engine's rating after it",
+                     font=self._font(8), fg="#777777", bg=BG, anchor="w"
+                     ).pack(fill="x", pady=(6, 0))
+        tk.Button(win, text="Close", font=self._font(9), bg="#3a3a3a", fg="#aaaaaa",
+                  relief="flat", padx=12, pady=4, activebackground="#555555",
+                  activeforeground="white", cursor="hand2", command=win.destroy
+                  ).pack(anchor="e", pady=(10, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        t.see("end")
+        self._center_dialog(win)
+        win.focus_set()
 
     # ── Elo column and graph ──
 
@@ -367,10 +481,12 @@ class TournamentPanelMixin:
         names, hist = e["names"], e["history"]
         c.delete("all")
 
-        # Legend layout: entries flow left to right
+        # Legend layout: entries flow left to right, highest current Elo first
+        # (colors stay with the engine)
         SW = round(16 * k)   # swatch length
         legend, x, y = [], 8, 0
-        for i, name in enumerate(names):
+        for i in sorted(range(len(names)), key=lambda i: (-hist[-1][i], i)):
+            name = names[i]
             label = name[:16] + ("…" if len(name) > 16 else "") + ("*" if e["fixed"][i] else "")
             w = SW + 4 + f.measure(label) + 12
             if x + w > W - 4 and x > 8:

@@ -238,8 +238,19 @@ class Tournament:
         Engines start at their known Elo, else at the initial rating. After
         each game: change = K * (score - expected), so two equally rated
         engines trade K/2 for a decisive game. Fixed engines don't change."""
+        run = self._elo_run()
+        return run and run[0]
+
+    def elo_changes(self) -> dict:
+        """id(game event) -> (White's Elo change, Black's Elo change, White's
+        Elo before, Black's Elo before). Empty if Elo is off."""
+        run = self._elo_run()
+        return run[1] if run else {}
+
+    def _elo_run(self):
         if not self.elo:
             return None
+        changes = {}
         k, init = float(self.elo["k"]), float(self.elo["initial"])
         known = self.elo.get("known") or {}
         r = [float(known[n]) if known.get(n) is not None else init for n in self.names]
@@ -253,12 +264,12 @@ class Tournament:
                 w, b = g["white"], g["black"]
                 s_w, _ = _game_points(g["result"])
                 d = k * (s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0)))
-                if not fixed[w]:
-                    r[w] += d
-                if not fixed[b]:
-                    r[b] -= d
+                dw, db = (0.0 if fixed[w] else d), (0.0 if fixed[b] else -d)
+                changes[id(g)] = (dw, db, r[w], r[b])
+                r[w] += dw
+                r[b] += db
             hist.append(list(r))
-        return hist
+        return hist, changes
 
     def score(self, i: int) -> float:
         pts = 0.0
@@ -431,6 +442,7 @@ class Tournament:
                max((e["round"] for e in self.events), default=-1))
         fmt_name = "Round robin" if self.fmt == "rr" else "Swiss"
         results = []
+        elo_ch = self.elo_changes()
         for e in reversed(self.events):
             if e["type"] == "bye":
                 results.append({"type": "bye", "round": e["round"] + 1,
@@ -440,7 +452,9 @@ class Tournament:
                                 "white": self.names[e["white"]],
                                 "black": self.names[e["black"]],
                                 "result": e["result"],
-                                "reason": _SHORT_REASON.get(e["reason"], e["reason"])})
+                                "reason": _SHORT_REASON.get(e["reason"], e["reason"]),
+                                # (White's change, Black's change, ratings before)
+                                "elo": elo_ch.get(id(e))})
         rows = self.standings()
         elo = None
         hist = self.elo_history()
