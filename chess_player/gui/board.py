@@ -5,54 +5,107 @@ import os
 import threading
 import time
 from typing import Optional
-from ..paths import RESOURCE_DIR
+from ..paths import DATA_DIR, RESOURCE_DIR
 
+
+
+_PIECE_CACHE = os.path.join(DATA_DIR, ".pieces_cache.png")
+
+
+def _transparent_sheet(png: str):
+    """pieces.png with its white background made transparent. The flood fill
+    is slow (~1.5 s), so the result is cached in _PIECE_CACHE, tagged with
+    the size and time of pieces.png."""
+    from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
+    st = os.stat(png)
+    tag = f"{st.st_size}:{st.st_mtime_ns}"
+    try:
+        with Image.open(_PIECE_CACHE) as im:
+            if im.info.get("source") == tag:
+                return im.convert("RGBA")
+    except Exception:
+        pass
+
+    sheet = Image.open(png).convert('RGBA')
+    W, H = sheet.size
+    # Remove white background: flood-fill from each corner with a magenta marker,
+    # then zero-out the alpha wherever that marker ended up.
+    rgb = sheet.convert('RGB')
+    MAGIC = (255, 0, 255)
+    for corner in [(0, 0), (W - 1, 0), (0, H - 1), (W - 1, H - 1)]:
+        ImageDraw.floodfill(rgb, corner, MAGIC, thresh=5)
+
+    r, g, b = rgb.split()
+    is_bg = ImageChops.multiply(
+        ImageChops.multiply(r.point(lambda v: 255 if v == MAGIC[0] else 0),
+                            g.point(lambda v: 255 if v == MAGIC[1] else 0)),
+        b.point(lambda v: 255 if v == MAGIC[2] else 0))
+    transparent = sheet.copy()
+    transparent.putalpha(ImageChops.multiply(sheet.getchannel('A'),
+                                             ImageChops.invert(is_bg)))
+    try:
+        info = PngImagePlugin.PngInfo()
+        info.add_text("source", tag)
+        tmp = _PIECE_CACHE + ".tmp"
+        transparent.save(tmp, "PNG", pnginfo=info)
+        os.replace(tmp, _PIECE_CACHE)
+    except OSError as e:
+        print(f"(could not cache piece images: {e})")
+    return transparent
+
+
+def load_piece_sprites():
+    """Load piece sprites from pieces.png (2 rows × 6 cols: white top, black bottom).
+    No Tk involved, so it can run in a worker thread."""
+    try:
+        import PIL.Image  # noqa: F401
+    except ImportError:
+        return None
+
+    png = os.path.join(RESOURCE_DIR, 'pieces.png')
+    if not os.path.exists(png):
+        return None
+
+    transparent = _transparent_sheet(png)
+    W, H = transparent.size
+    cw, ch = W // 6, H // 2
+    order = [chess.KING, chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT, chess.PAWN]
+    src = {}
+    for row, is_white in enumerate([True, False]):
+        for col, pt in enumerate(order):
+            cell = transparent.crop((col * cw, row * ch, (col + 1) * cw, (row + 1) * ch))
+            # Crop to the tight bounding box of non-transparent pixels so that
+            # empty cell margins (which vary per piece) don't affect centering.
+            bbox = cell.getbbox()
+            src[(pt, is_white)] = cell.crop(bbox) if bbox else cell
+    return src
+
+
+def piece_silhouette(shape, white: bool, inner_h: int):
+    """PIL image of a piece silhouette (`shape`: an alpha mask) scaled to
+    `inner_h` px plus a 1 px margin: solid white for White, black with a
+    white outline for Black. Reads clearly at small sizes and on dark
+    backgrounds, unlike the scaled-down board sprites."""
+    from PIL import Image, ImageFilter
+    w = max(3, round(shape.width * inner_h / shape.height))
+    mask = shape.resize((w, inner_h), Image.LANCZOS)
+    canvas_mask = Image.new("L", (w + 2, inner_h + 2), 0)
+    canvas_mask.paste(mask, (1, 1))
+    img = Image.new("RGBA", canvas_mask.size, (255, 255, 255, 255))
+    if white:
+        img.putalpha(canvas_mask)
+        return img
+    img.putalpha(canvas_mask.filter(ImageFilter.MaxFilter(3)))
+    body = Image.new("RGBA", canvas_mask.size, (0, 0, 0, 255))
+    body.putalpha(canvas_mask)
+    return Image.alpha_composite(img, body)
 
 
 class BoardMixin:
     # ── Piece image loading ──
 
     def _load_pieces(self):
-        """Load piece sprites from pieces.png (2 rows × 6 cols: white top, black bottom)."""
-        try:
-            from PIL import Image, ImageChops, ImageDraw
-        except ImportError:
-            return None
-
-        png = os.path.join(RESOURCE_DIR, 'pieces.png')
-        if not os.path.exists(png):
-            return None
-
-        sheet = Image.open(png).convert('RGBA')
-        W, H = sheet.size
-
-        # Remove white background: flood-fill from each corner with a magenta marker,
-        # then zero-out the alpha wherever that marker ended up.
-        rgb = sheet.convert('RGB')
-        MAGIC = (255, 0, 255)
-        for corner in [(0, 0), (W - 1, 0), (0, H - 1), (W - 1, H - 1)]:
-            ImageDraw.floodfill(rgb, corner, MAGIC, thresh=5)
-
-        r, g, b = rgb.split()
-        is_bg = ImageChops.multiply(
-            ImageChops.multiply(r.point(lambda v: 255 if v == MAGIC[0] else 0),
-                                g.point(lambda v: 255 if v == MAGIC[1] else 0)),
-            b.point(lambda v: 255 if v == MAGIC[2] else 0))
-        transparent = sheet.copy()
-        transparent.putalpha(ImageChops.multiply(sheet.getchannel('A'),
-                                                 ImageChops.invert(is_bg)))
-
-        cw, ch = W // 6, H // 2
-        order = [chess.KING, chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT, chess.PAWN]
-        src = {}
-        for row, is_white in enumerate([True, False]):
-            for col, pt in enumerate(order):
-                cell = transparent.crop((col * cw, row * ch, (col + 1) * cw, (row + 1) * ch))
-                # Crop to the tight bounding box of non-transparent pixels so that
-                # empty cell margins (which vary per piece) don't affect centering.
-                bbox = cell.getbbox()
-                src[(pt, is_white)] = cell.crop(bbox) if bbox else cell
-        return src
+        return load_piece_sprites()
 
     def _pieces_at(self, sq: int):
         """PhotoImages for square size `sq`, scaled from the sprite sheet."""
@@ -122,15 +175,54 @@ class BoardMixin:
         net difference per piece type (a traded pair cancels out)."""
         if not hasattr(self, "_wc"):
             return
-        w_txt = b_txt = ""
+        w_caps, b_caps = [], []
         for pt in self._CAP_ORDER:
             d = len(board.pieces(pt, chess.WHITE)) - len(board.pieces(pt, chess.BLACK))
             if d > 0:
-                w_txt += self._CAP_GLYPH[(pt, False)] * d
+                w_caps += [(pt, False)] * d
             elif d < 0:
-                b_txt += self._CAP_GLYPH[(pt, True)] * -d
-        self._wc.config(text=w_txt)
-        self._bc.config(text=b_txt)
+                b_caps += [(pt, True)] * -d
+        for lbl, caps in ((self._wc, w_caps), (self._bc, b_caps)):
+            img = self._captures_image(tuple(caps), lbl.cget("font"))
+            if img is not None:
+                lbl.config(image=img, text="")
+                lbl._cap_img = img   # keep a reference
+            else:   # no PIL / pieces.png (or nothing captured)
+                lbl.config(image="", text="".join(self._CAP_GLYPH[c] for c in caps))
+
+    def _captures_image(self, caps: tuple, font):
+        """One image of the captured pieces `caps` ((type, white) pairs), as
+        silhouettes sized to the clock's text height. None if empty."""
+        if not caps or not self._piece_src:
+            return None
+        import tkinter.font as tkfont
+        h = max(8, round(tkfont.Font(root=self.root, font=font).metrics("linespace") * 0.9))
+        key = (caps, h)
+        cache = self.__dict__.setdefault("_cap_imgs", {})
+        if key in cache:
+            return cache[key]
+        if len(cache) > 64:
+            cache.clear()
+        from PIL import Image, ImageTk
+        # One scale for all pieces (a queen is h tall), so a pawn stays smaller
+        ref = self._piece_src[(chess.QUEEN, True)].height
+        icons = []
+        for pt, white in caps:
+            shape = self._piece_src[(pt, True)].getchannel("A")
+            inner = max(4, round((h - 2) * shape.height / ref))
+            icons.append((pt, piece_silhouette(shape, white, inner)))
+        # Side by side; a wider gap between piece types
+        xs, x, prev = [], 0, None
+        for pt, im in icons:
+            if prev is not None:
+                x += prev[1].width + (0 if pt == prev[0] else 4)
+            xs.append(x)
+            prev = (pt, im)
+        strip = Image.new("RGBA", (x + icons[-1][1].width, h), (0, 0, 0, 0))
+        for (pt, im), x in zip(icons, xs):
+            strip.alpha_composite(im, (x, h - im.height))   # bottom-aligned
+        cache[key] = ImageTk.PhotoImage(strip)
+        return cache[key]
 
     # ── Move animation ──
 

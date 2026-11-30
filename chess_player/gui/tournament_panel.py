@@ -105,23 +105,10 @@ class TournamentPanelMixin:
         cache = self.__dict__.setdefault("_pawn_marks", {})
         if key in cache:
             return cache[key]
-        from PIL import Image, ImageFilter, ImageTk
+        from PIL import ImageTk
+        from .board import piece_silhouette
         shape = self._piece_src[(chess.PAWN, True)].getchannel("A")
-        inner = h - 2   # leave 1 px on each side for the outline
-        w = max(4, round(shape.width * inner / shape.height))
-        mask = shape.resize((w, inner), Image.LANCZOS)
-        canvas_mask = Image.new("L", (w + 2, h), 0)
-        canvas_mask.paste(mask, (1, 1))
-        if white:
-            img = Image.new("RGBA", canvas_mask.size, (255, 255, 255, 255))
-            img.putalpha(canvas_mask)
-        else:
-            outline = canvas_mask.filter(ImageFilter.MaxFilter(3))
-            img = Image.new("RGBA", canvas_mask.size, (255, 255, 255, 255))
-            img.putalpha(outline)
-            body = Image.new("RGBA", canvas_mask.size, (0, 0, 0, 255))
-            body.putalpha(canvas_mask)
-            img = Image.alpha_composite(img, body)
+        img = piece_silhouette(shape, white, h - 2)   # 1 px margin for the outline
         cache[key] = ImageTk.PhotoImage(img)
         return cache[key]
 

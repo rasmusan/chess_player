@@ -36,10 +36,14 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
     C_B     = "#888888"   # black-engine line
 
 
-    def __init__(self, white_name: str, black_name: str, engines_ready: bool = True):
+    def __init__(self, white_name: str, black_name: str, engines_ready: bool = True,
+                 root=None, pieces=None):
+        """root: an existing, withdrawn Tk root to build in (the splash's);
+        the window is then shown by show(). pieces: piece sprites already
+        loaded with load_piece_sprites() (loaded here otherwise)."""
         import tkinter as tk
         self._tk = tk
-        self.root = tk.Tk()
+        self.root = root or tk.Tk()
         self.root.title(f"Chess Player {__version__}")
         ico = os.path.join(RESOURCE_DIR, "chess_player.ico")
         if sys.platform == "win32" and os.path.exists(ico):
@@ -95,7 +99,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
                if m in GRAPH_METRICS]
         self._graph_sel: set = set(sel or ["eval"])
         self._graph_hist: dict = {}
-        self._piece_src  = self._load_pieces()   # PIL images at source size
+        self._piece_src  = pieces or self._load_pieces()   # PIL images at source size
         self._piece_cache: dict = {}             # pixel size -> {(pt, white): PhotoImage}
         self._piece_imgs = self._pieces_at(self._sq)
         self._anim_done  = threading.Event()
@@ -111,14 +115,17 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
     def _scale(self) -> float:
         return self._font_size / self.FONT_DEFAULT
 
-    def _font(self, size: int, weight: str = "normal", family: str = "Consolas"):
-        """Shared named font. `size` is the size at the default font setting."""
-        key = (family, size, weight)
+    def _font(self, size: int, weight: str = "normal", family: str = "Consolas",
+              fixed: bool = False):
+        """Shared named font. `size` is the size at the default font setting;
+        a `fixed` font keeps that size whatever the font-size setting."""
+        key = (family, size, weight, fixed)
         f = self._fonts.get(key)
         if f is None:
             import tkinter.font as tkfont
+            scale = 1.0 if fixed else self._scale
             f = tkfont.Font(root=self.root, family=family, weight=weight,
-                            size=max(6, round(size * self._scale)))
+                            size=max(6, round(size * scale)))
             self._fonts[key] = f
         return f
 
@@ -128,10 +135,13 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
             return
         self._font_size = size
         save_gui_settings({"font_size": size})
-        for (_, base, _), f in self._fonts.items():
+        for (_, base, _, fixed), f in self._fonts.items():
+            if fixed:
+                continue
             f.configure(size=max(6, round(base * self._scale)))
         self._set_name_label(self._wn, self.white_name, True)
         self._set_name_label(self._bn, self.black_name, False)
+        self._update_captures(self._cur_board)
         self._update_min_size()
         self._layout()
         self._draw_graph()
@@ -185,6 +195,12 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
             self._piece_imgs = self._pieces_at(sq)
         if not self._animating:
             self._draw_board(self._cur_board, self._cur_last)
+
+    def show(self):
+        """Show a window built in a withdrawn root, fully drawn."""
+        self.root.update_idletasks()
+        self.root.deiconify()
+        self.root.update()
 
     def set_restart_callback(self, cb):
         self._restart_cb = cb
@@ -418,7 +434,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
 
         # Play / Pause
         self._play_btn = tk.Button(
-            bf, text="▶", font=self._font(14, family="Segoe UI Symbol"),
+            bf, text="▶", font=self._font(14, family="Segoe UI Symbol", fixed=True),
             fg="#88ff44" if self._engines_ready else "#555555",
             bg="#3a3a3a", activebackground="#555555", activeforeground="#88ff44",
             relief="flat", padx=10, pady=4,
@@ -431,7 +447,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
 
         # Stop / Swap-colors
         self._action_btn = tk.Button(
-            bf, text="⇆", font=self._font(14, family="Segoe UI Symbol"),
+            bf, text="⇆", font=self._font(14, family="Segoe UI Symbol", fixed=True),
             fg="#aaaaaa" if self._engines_ready else "#555555",
             bg="#3a3a3a", activebackground="#555555", activeforeground="#cccccc",
             relief="flat", padx=10, pady=4,
@@ -444,7 +460,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
 
         # Settings (time control)
         self._settings_btn = tk.Button(
-            bf, text="⚙", font=self._font(14, family="Segoe UI Symbol"),
+            bf, text="⚙", font=self._font(14, family="Segoe UI Symbol", fixed=True),
             fg="#aaaaaa", bg="#3a3a3a", activebackground="#555555",
             activeforeground="#cccccc", relief="flat", padx=10, pady=4,
             cursor="hand2", command=self._open_settings,
@@ -453,7 +469,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
 
         # Tournament setup
         self._tourn_btn = tk.Button(
-            bf, text="♛ Tournament", font=self._font(10, family="Segoe UI Symbol"),
+            bf, text="♛ Tournament", font=self._font(10, family="Segoe UI Symbol", fixed=True),
             fg="#ffcc44", bg="#3a3a3a", activebackground="#555555",
             activeforeground="#ffdd66", disabledforeground="#555555",
             relief="flat", padx=10, pady=4, cursor="hand2",
@@ -463,14 +479,14 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
 
         # Log buttons — right side (pack Black first so it lands rightmost)
         self._log_btn_b = tk.Button(
-            bf, text=f"☰  {self.black_name[:14]}", font=self._font(10, family="Segoe UI Symbol"),
+            bf, text=f"☰  {self.black_name[:14]}", font=self._font(10, family="Segoe UI Symbol", fixed=True),
             fg="#ffffff", bg="#3a3a3a", activebackground="#555555",
             activeforeground="#ffffff", relief="flat", padx=10, pady=4,
             cursor="hand2", command=lambda: self._open_log_window(self._black_engine),
         )
         self._log_btn_b.pack(side="right", fill="y", padx=(0, 6))
         self._log_btn_w = tk.Button(
-            bf, text=f"☰  {self.white_name[:14]}", font=self._font(10, family="Segoe UI Symbol"),
+            bf, text=f"☰  {self.white_name[:14]}", font=self._font(10, family="Segoe UI Symbol", fixed=True),
             fg="#ffffff", bg="#3a3a3a", activebackground="#555555",
             activeforeground="#ffffff", relief="flat", padx=10, pady=4,
             cursor="hand2", command=lambda: self._open_log_window(self._white_engine),

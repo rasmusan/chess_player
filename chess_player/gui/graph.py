@@ -76,7 +76,7 @@ class GraphMixin:
             self._plot_metric(m, j * (sec + GAP), sec, w_vals, b_vals)
 
         # Legend — Black on top, White below (mirrors board orientation)
-        ML = round(44 * k)
+        ML = round(50 * k)
         for y_off, color, label in [
             (H - LEG + 16 * k, self.C_B, f"B: {self.black_name[:24]}"),
             (H - LEG + 36 * k, self.C_W, f"W: {self.white_name[:24]}"),
@@ -96,11 +96,11 @@ class GraphMixin:
         c = self._gcv
         k = self._scale
         INSET = 6   # card edge to window edge
-        ML, MR, MT, MB = round(44 * k), 16, round(26 * k), 10
+        ML, MR, MT, MB = round(50 * k), 16, round(26 * k), 10
         pw = max(10, self._gw_now - ML - MR)
         y0 = top + MT
         ph = max(10.0, height - MT - MB)
-        MIN_GAP = 16 * k   # min px between labelled gridlines
+        MIN_GAP = 18 * k   # min px between labelled gridlines
 
         # Each graph is a card of its own: lighter background, border, title bar
         c.create_rectangle(INSET, top, self._gw_now - INSET, top + height,
@@ -165,8 +165,8 @@ class GraphMixin:
             is_zero = val == zero
             c.create_line(ML, y, ML + pw, y, fill="#888" if is_zero else "#666",
                           width=2 if is_zero else 1, dash=() if is_zero else (2, 3))
-            c.create_text(ML - 4, y, text=label, fill="#999",
-                          font=self._font(8), anchor="e")
+            c.create_text(ML - 5, y, text=label, fill="#9a9a9a",
+                          font=self._font(9), anchor="e")
 
         c.create_rectangle(ML, y0, ML + pw, y0 + ph, outline="#4a4a4a", width=1)
 

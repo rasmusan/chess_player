@@ -24,7 +24,11 @@ class SplashWindow:
         import tkinter as tk
         from tkinter import ttk
         self.status = "Starting…"   # set from any thread, shown by run()
-        self.root = r = tk.Tk()
+        # The hidden Tk root becomes the main window's root (see take_root),
+        # so the splash can stay up while the main window is being built.
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.win = r = tk.Toplevel(self.root)
         r.overrideredirect(True)
         r.attributes("-topmost", True)
         r.configure(bg=self.BG, highlightthickness=1, highlightbackground="#444444")
@@ -35,7 +39,8 @@ class SplashWindow:
         self._msg = tk.Label(r, text=self.status, font=("Consolas", 10), fg="#cccccc",
                              bg=self.BG, width=40)
         self._msg.pack(pady=(18, 8))
-        style = ttk.Style(r)
+        self._style = style = ttk.Style(self.root)
+        self._old_theme = style.theme_use()   # restored on close
         try:
             style.theme_use("clam")
         except tk.TclError:
@@ -74,10 +79,26 @@ class SplashWindow:
             raise box["error"]
         return box.get("result")
 
+    def take_root(self):
+        """Hand over the (hidden) Tk root for the main window. The splash
+        stays up until close()."""
+        self.status = "Opening window…"
+        self._msg.config(text=self.status)
+        self.win.update()
+        root, self._handed_over = self.root, True
+        return root
+
     def close(self):
+        """Close the splash; destroys the Tk root unless it was handed over."""
         try:
             self._bar.stop()
-            self.root.destroy()
+            self.win.destroy()
+            try:
+                self._style.theme_use(self._old_theme)
+            except Exception:
+                pass
+            if not getattr(self, "_handed_over", False):
+                self.root.destroy()
         except Exception:
             pass
 

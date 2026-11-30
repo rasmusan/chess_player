@@ -9,6 +9,7 @@ from typing import Optional
 from .engine import UCIEngine, restart_engine
 from .formatting import fmt_duration
 from .game import Game, print_summary
+from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
 from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_time_settings, write_json_atomic
@@ -49,6 +50,7 @@ def run_gui(args):
             state[key] = UCIEngine(path, os.path.splitext(os.path.basename(path))[0])
 
     splash = SplashWindow.create()
+    preloaded: dict = {}
 
     def _startup():
         if splash:
@@ -57,12 +59,16 @@ def run_gui(args):
             import PIL.Image, PIL.ImageTk, PIL.ImageDraw, PIL.ImageChops  # noqa: F401
         except ImportError:
             pass
+        # The slow part of building the main window; done here so the
+        # splash keeps animating
+        preloaded["pieces"] = load_piece_sprites()
 
     if splash:
         try:
             splash.run(_startup)
-        finally:
+        except BaseException:
             splash.close()
+            raise
     else:
         _startup()
 
@@ -70,7 +76,16 @@ def run_gui(args):
     white_name = state["white"].name if state["white"] else "—"
     black_name = state["black"].name if state["black"] else "—"
 
-    gui = ChessGUI(white_name, black_name, engines_ready=engines_ready)
+    # The main window is built hidden while the splash stays up, then shown
+    try:
+        gui = ChessGUI(white_name, black_name, engines_ready=engines_ready,
+                       root=splash.take_root() if splash else None,
+                       pieces=preloaded.get("pieces"))
+        if splash:
+            gui.show()
+    finally:
+        if splash:
+            splash.close()
     gui.set_engines(state["white"], state["black"])
     if args.white_engine or args.black_engine:
         # Remember command-line choices (don't overwrite on a failed restore)

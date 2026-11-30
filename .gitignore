@@ -16,3 +16,4 @@ dist/
 .finished_tournament.json
 games/
 tournaments/
+.pieces_cache.png
