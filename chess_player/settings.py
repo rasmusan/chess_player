@@ -2,8 +2,10 @@
 
 import json
 import os
+import threading
 from typing import Optional
 from .paths import APP_DIR, DATA_DIR
+from .profiles import list_profiles, profile_elo
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -135,9 +137,51 @@ def write_json_atomic(path: str, d: dict):
     os.replace(tmp, path)
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Engine info (author, Elo), edited in the engine Info dialog. Keyed by the
+# engine's absolute path. Elo None = unknown.
+# ──────────────────────────────────────────────────────────────────────────────
+
+_ENGINE_INFO_FILE = os.path.join(DATA_DIR, ".engine_info.json")
+
+def _info_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+def load_engine_info(path: str) -> dict:
+    """{"author": str, "elo": int|None, "uci_name": str, "uci_author": str}"""
+    d = _load_json_dict(_ENGINE_INFO_FILE).get(_info_key(path))
+    d = d if isinstance(d, dict) else {}
+    elo = d.get("elo")
+    try:
+        elo = None if elo is None else int(elo)
+    except (TypeError, ValueError):
+        elo = None
+    return {"author": str(d.get("author") or ""), "elo": elo,
+            "uci_name": str(d.get("uci_name") or ""),
+            "uci_author": str(d.get("uci_author") or "")}
+
+_engine_info_lock = threading.Lock()   # engines may start in parallel
+
+def save_engine_info(path: str, update: dict):
+    with _engine_info_lock:
+        all_info = _load_json_dict(_ENGINE_INFO_FILE)
+        key = _info_key(path)
+        cur = all_info.get(key) if isinstance(all_info.get(key), dict) else {}
+        cur.update(update)
+        all_info[key] = cur
+        _save_json_dict(_ENGINE_INFO_FILE, all_info)
+
+def engine_elo(path: str):
+    """The Elo set in the engine's info, else the Elo an engine profile limits
+    its engine to, else None (unknown)."""
+    elo = load_engine_info(path)["elo"]
+    return elo if elo is not None else profile_elo(path)
+
+
 def engine_candidates() -> list:
-    """Engines to offer in pickers: [(display_name, abs_path, source)] with the
-    engines/ folder first, then recently used engines from the history."""
+    """Engines to offer in pickers: [(display_name, abs_path, source)], sorted
+    alphabetically: the engines/ folder, engine profiles, and recently used
+    engines from the history (marked ↩)."""
     engines_dir = os.path.join(APP_DIR, "engines")
     items: list = []
     seen: set = set()
@@ -148,10 +192,16 @@ def engine_candidates() -> list:
                 apath = os.path.abspath(fpath)
                 items.append((os.path.splitext(fname)[0], apath, "default"))
                 seen.add(apath)
+    for ppath in list_profiles():
+        apath = os.path.abspath(ppath)
+        if apath not in seen:
+            items.append((os.path.splitext(os.path.basename(apath))[0], apath, "profile"))
+            seen.add(apath)
     for hpath in load_engine_history():
         apath = os.path.abspath(hpath)
         if apath not in seen and os.path.isfile(apath):
             name = os.path.splitext(os.path.basename(apath))[0]
             items.append((f"{name}  ↩", apath, "recent"))
             seen.add(apath)
+    items.sort(key=lambda it: (it[0].casefold(), it[1]))
     return items

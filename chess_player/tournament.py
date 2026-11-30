@@ -86,6 +86,24 @@ def _game_points(result: str) -> Tuple[float, float]:
     return {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}.get(result, (0.0, 0.0))
 
 
+ELO_DEFAULTS = {"k": 32.0, "initial": 1500.0, "fixed_known": True}
+
+def check_elo_config(e) -> Optional[dict]:
+    """Validate an Elo config (or None = Elo off). Raises ValueError."""
+    if not e:
+        return None
+    try:
+        k, init = float(e["k"]), float(e["initial"])
+        known = {str(n): (None if v is None else float(v))
+                 for n, v in (e.get("known") or {}).items()}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError("invalid Elo settings") from None
+    if not (0 < k <= 1000) or not (-5000 < init < 10000):
+        raise ValueError("invalid Elo settings")
+    return {"k": k, "initial": init, "fixed_known": bool(e.get("fixed_known")),
+            "known": known}
+
+
 class Tournament:
     """
     Round robin ("rr"):  `count` = number of rounds, i.e. full cycles in which
@@ -114,6 +132,9 @@ class Tournament:
         # Swiss pairings per round, fixed once made (they depend on results,
         # so a resumed tournament must not recompute a half-played round)
         self._pairings: dict = {}
+        # Elo estimate (None = off): {"k", "initial", "fixed_known",
+        # "known": {name: Elo or None}}, see elo_history()
+        self.elo: Optional[dict] = None
         if fmt == "rr":
             self._rr = self._round_robin_schedule()
             self.total_rounds = len(self._rr)
@@ -169,6 +190,7 @@ class Tournament:
 
     def to_dict(self) -> dict:
         return {"names": list(self.names), "format": self.fmt, "count": self.count,
+                "elo": dict(self.elo) if self.elo else None,
                 "events": [dict(e) for e in self.events],
                 "pairings": {str(r): {"pairs": [list(p) for p in pairs], "bye": bye}
                              for r, (pairs, bye) in self._pairings.items()}}
@@ -199,7 +221,44 @@ class Tournament:
             pairs = [(int(a), int(b)) for a, b in p["pairs"]]
             bye = None if p.get("bye") is None else int(p["bye"])
             t._pairings[int(r)] = (pairs, bye)
+        t.elo = check_elo_config(d.get("elo"))
         return t
+
+    # ── Elo estimate ──
+
+    def elo_fixed(self) -> list:
+        """Per engine: True if its Elo is known and kept fixed."""
+        e = self.elo or {}
+        known = e.get("known") or {}
+        return [bool(e.get("fixed_known")) and known.get(n) is not None for n in self.names]
+
+    def elo_history(self) -> Optional[list]:
+        """Ratings per engine at the start and after each round:
+        [[r_0, r_1, ...] at round 0, after round 1, ...]. None if Elo is off.
+        Engines start at their known Elo, else at the initial rating. After
+        each game: change = K * (score - expected), so two equally rated
+        engines trade K/2 for a decisive game. Fixed engines don't change."""
+        if not self.elo:
+            return None
+        k, init = float(self.elo["k"]), float(self.elo["initial"])
+        known = self.elo.get("known") or {}
+        r = [float(known[n]) if known.get(n) is not None else init for n in self.names]
+        fixed = self.elo_fixed()
+        hist = [list(r)]
+        last = max((g["round"] for g in self.games), default=-1)
+        for rnd in range(last + 1):
+            for g in self.games:
+                if g["round"] != rnd:
+                    continue
+                w, b = g["white"], g["black"]
+                s_w, _ = _game_points(g["result"])
+                d = k * (s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0)))
+                if not fixed[w]:
+                    r[w] += d
+                if not fixed[b]:
+                    r[b] -= d
+            hist.append(list(r))
+        return hist
 
     def score(self, i: int) -> float:
         pts = 0.0
@@ -382,6 +441,16 @@ class Tournament:
                                 "black": self.names[e["black"]],
                                 "result": e["result"],
                                 "reason": _SHORT_REASON.get(e["reason"], e["reason"])})
+        rows = self.standings()
+        elo = None
+        hist = self.elo_history()
+        if hist is not None:
+            fixed = self.elo_fixed()
+            for r in rows:
+                r["elo"] = round(hist[-1][r["idx"]])
+                r["elo_fixed"] = fixed[r["idx"]]
+            elo = {"names": list(self.names), "history": hist, "fixed": fixed,
+                   "k": self.elo["k"], "initial": self.elo["initial"]}
         current = None
         if self.current and status == "running":
             current = (self.names[self.current[1]], self.names[self.current[2]])
@@ -393,6 +462,7 @@ class Tournament:
             "tc":       tc_text,
             "status":   status,
             "current":  current,
-            "rows":     self.standings(),
+            "rows":     rows,
             "results":  results,
+            "elo":      elo,
         }

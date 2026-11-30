@@ -17,3 +17,5 @@ dist/
 games/
 tournaments/
 .pieces_cache.png
+.engine_info.json
+engine_profiles/

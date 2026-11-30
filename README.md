@@ -44,7 +44,7 @@ python -m chess_player
 
 ## Using the app
 
-**Engines.** Click a player's name above or below the board to pick its engine. Engines are not included with the app. Any UCI engine `.exe` works. Recently used engines are offered again, and the last White and Black engines are loaded on the next start.
+**Engines.** Click a player's name above or below the board to pick its engine. Engines are not included with the app. Any UCI engine `.exe` works. Recently used engines are offered again, and the last White and Black engines are loaded on the next start. **Info…** (or a right-click on an engine) shows its name, path and author, and sets its known Elo (empty = unknown). **New profile…** there saves the engine with its own UCI options under a new name, e.g. Stockfish limited to 1500 Elo (*Limit strength to Elo*, for engines that support `UCI_LimitStrength` / `UCI_Elo`). A profile appears in the engine lists like any engine, and its limited Elo is its known Elo. Profiles are edited or deleted from their own *Info…*.
 
 **Playing.** ▶ starts or pauses the game and ■ stops it. When no game is running, that button becomes ⇆ and swaps colors. The panel of the side to move is highlighted, and next to each clock are the opponent's pieces that player is up (the net difference per piece type). **☰** opens an engine's log window, with its UCI traffic and options.
 
@@ -61,10 +61,11 @@ Click **♛ Tournament**:
 - **Engines:** select 2 or more (*Add all* / *Remove all*, or *Add engine…* from disk).
 - **Format:** *Round robin* (number of rounds, each engine meets every other once per round) or *Swiss* (matches per engine; in each round, engines with similar scores meet, and the bottom boards play first).
 - **Time / increment** for all games, and **Pause before each match**.
+- **Estimate Elo:** adds an Elo column to the standings. Engines with a known Elo (set with *Info…*) start there; the rest start at the *Start Elo*. After each game a rating changes by at most the *Max change per game*: two equally rated engines trade half of it. *Keep known Elo fixed* anchors engines with a known Elo (marked `*`). *Show Elo graph* below the standings plots each engine's Elo per round. Elo can also be switched on or changed during a tournament; it is recomputed from all games played.
 
 A tournament starts paused with the first pairing on the board. Press ▶ to play. The panel on the right shows the standings (points, then Sonneborn-Berger) and the results.
 
-While the tournament is paused, **♛ Tournament** still works. Before the first game you can change everything, including the engines. After that you can only change the number of rounds / matches and the auto-pause (**Apply**). **Stop** ends the tournament.
+While the tournament is paused, **♛ Tournament** still works. Before the first game you can change everything, including the engines. After that you can only change the number of rounds / matches, the auto-pause and the Elo estimate (**Apply**). **Stop** ends the tournament.
 
 When all games are played, the last game stays on the board with its graphs and the engines stay loaded, and ■ becomes **✓**. To extend the tournament, raise the rounds / matches in **♛ Tournament** and press **Apply**. **✓** (or **Stop** in the dialog) ends it, after asking whether to save it to a file. The engines can be changed again after that. An ended tournament can still be extended later: open the dialog with the same engines and format, raise the rounds / matches, and keep *Extend the finished tournament* checked.
 
@@ -77,6 +78,7 @@ The installed app keeps its data in `%APPDATA%\chess_player\`. When run from sou
 - `games\`: every finished game as PGN, with each engine's eval and clock per move
 - `tournaments\`: saved tournaments
 - `chess_player.log`: output of the installed app
+- `engine_profiles\`: engine profiles
 - `.*.json`: settings, engine history and tournament state
 
 ## Command line

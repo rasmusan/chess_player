@@ -13,7 +13,7 @@ from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
 from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_time_settings, write_json_atomic
-from .tournament import Tournament, new_autosave_path, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
+from .tournament import Tournament, check_elo_config, new_autosave_path, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
 def run_gui(args):
@@ -279,7 +279,8 @@ def run_gui(args):
                     "format": t.fmt, "count": t.count,
                     "min_count": min_c, "auto_pause": tour["auto_pause"],
                     "engines": [e["path"] for e in st["engines"]],
-                    "time": st["time"], "inc": st["inc"], "load_two": st["load_two"]}
+                    "time": st["time"], "inc": st["inc"], "load_two": st["load_two"],
+                    "names": [e["name"] for e in st["engines"]], "elo": t.elo}
 
     def edit_tournament(ch: dict):
         """Main thread: change rounds / matches and auto-pause of the running
@@ -293,6 +294,8 @@ def run_gui(args):
             t = ctl["tourney"]
             if "count" in ch and int(ch["count"]) != t.count:
                 t.set_count(max(int(ch["count"]), t.min_count(ctl["round"])))
+            if "elo" in ch:   # Elo is recomputed from all games played
+                t.elo = check_elo_config(ch["elo"])
             # A finished tournament given more rounds plays on (see wait_finished)
             extended = bool(tour.get("done")) and t.total_rounds > ctl["round"] + 1
         ctl["autosave"]()
@@ -384,6 +387,7 @@ def run_gui(args):
             tourney = Tournament.from_dict(resume["tournament"])
         else:
             tourney = Tournament([e.name for e in engines], cfg["format"], cfg["count"])
+            tourney.elo = check_elo_config(cfg.get("elo"))
         fmt_name = "Round robin" if tourney.fmt == "rr" else "Swiss"
 
         tour["auto_pause"] = auto_pause

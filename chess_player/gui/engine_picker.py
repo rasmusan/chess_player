@@ -1,7 +1,7 @@
 """Engine picker, opened by clicking a player's name."""
 
 import chess
-from ..settings import engine_candidates
+from ..settings import engine_candidates, engine_elo
 
 
 
@@ -58,8 +58,13 @@ class EnginePickerMixin:
         lb.pack(fill="both", expand=True)
         vsb.config(command=lb.yview)
 
-        for display, _, _ in items:
-            lb.insert("end", f"  {display}")
+        def _label(k):
+            display, path, _ = items[k]
+            elo = engine_elo(path)
+            return f"  {display}" + (f"   ({elo})" if elo is not None else "")
+
+        for k in range(len(items)):
+            lb.insert("end", _label(k))
         if items:
             lb.selection_set(0)
             lb.activate(0)
@@ -98,13 +103,36 @@ class EnginePickerMixin:
                              activebackground=abg, activeforeground="white",
                              cursor="hand2", command=cmd, **kw)
 
+        def _info():
+            sel = lb.curselection()
+            if not sel:
+                return
+            path = items[sel[0]][1]
+            if not self._open_engine_info(path, parent=win):
+                return
+            # Info / profiles changed: rebuild the list, keeping the selection
+            items[:] = engine_candidates()
+            lb.delete(0, "end")
+            for k in range(len(items)):
+                lb.insert("end", _label(k))
+            paths = [p for _, p, _ in items]
+            k = paths.index(path) if path in paths else 0
+            if items:
+                lb.selection_set(k)
+                lb.activate(k)
+                lb.see(k)
+
         _mk(bf, "Browse...", "#aaaaaa", _browse).pack(side="left")
+        _mk(bf, "Info…", "#aaaaaa", _info).pack(side="left", padx=(8, 0))
         _mk(bf, "Cancel",    "#888888", win.destroy).pack(side="right")
         _mk(bf, "Select",    "#88ff44", _select,
             bg="#2d4a00", activebackground="#3a6000").pack(side="right", padx=(0, 8))
 
         lb.bind("<Double-Button-1>", lambda e: _select())
         lb.bind("<Return>",          lambda e: _select())
+        lb.bind("<Button-3>",        lambda e: (lb.selection_clear(0, "end"),
+                                                lb.selection_set(lb.nearest(e.y)),
+                                                _info()))
         win.bind("<Escape>",         lambda e: win.destroy())
 
         win.wait_window()

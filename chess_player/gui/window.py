@@ -10,6 +10,7 @@ from typing import Optional
 from .. import __version__
 from ..formatting import fmt_time
 from .board import BoardMixin
+from .engine_info import EngineInfoMixin
 from .engine_picker import EnginePickerMixin
 from ..game import GRAPH_METRICS
 from .graph import GraphMixin
@@ -21,7 +22,7 @@ from ..settings import load_gui_settings, save_gui_settings
 from ..paths import RESOURCE_DIR
 
 
-class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
+class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, EngineInfoMixin,
                LogWindowMixin, TournamentPanelMixin, TournamentDialogMixin):
     SQ      = 68          # board square size (px)
     GW      = 250         # eval graph panel width (px)
@@ -157,7 +158,9 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin,
         return round(self.GW * self._scale)
 
     def _tw(self) -> int:
-        return round(self.TW * self._scale) if self._tpanel_shown else 0
+        if not self._tpanel_shown:
+            return 0
+        return round((self.TW + (self.TW_ELO if self._t_elo else 0)) * self._scale)
 
     def _update_min_size(self):
         """Set the content's natural size (board at its default size) and use

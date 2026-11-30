@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from typing import Optional, Tuple
+from .profiles import load_profile
 
 
 # Don't flash a console window for each engine process on Windows
@@ -51,7 +52,11 @@ class UCIEngine:
         old_options = self.options
         self.options = {}
         self._q = queue.Queue()
-        abs_path = os.path.abspath(self.path)
+        # An engine profile (see profiles.py) runs its exe with its options
+        profile = load_profile(self.path)
+        abs_path = os.path.abspath(profile["exe"] if profile else self.path)
+        if profile and not os.path.isfile(abs_path):
+            raise RuntimeError(f"{self.name}: engine not found: {abs_path}")
         self.process = subprocess.Popen(
             [abs_path],
             stdin=subprocess.PIPE,
@@ -70,6 +75,16 @@ class UCIEngine:
             self._kill()
             raise RuntimeError(f"{self.name}: did not respond to 'uci'")
         self._parse_uci_options(uci_start)
+        self._remember_uci_id(uci_start)
+        if profile:
+            by_lower = {n.lower(): n for n in self.options}
+            for name, value in profile["options"].items():
+                real = by_lower.get(name.lower())
+                if real is None:
+                    print(f"  {self.name}: the engine has no option {name!r} — ignored")
+                    continue
+                self.set_option(real, value)
+                self.options[real]["value"] = value
         # Options the user changed before a restart are set again
         for name, opt in old_options.items():
             if (opt["type"] != "button" and opt["value"] is not None
@@ -80,6 +95,22 @@ class UCIEngine:
         if not self._wait("readyok", timeout=15):
             self._kill()
             raise RuntimeError(f"{self.name}: did not respond to 'isready'")
+
+    def _remember_uci_id(self, start: int):
+        """Store the engine's 'id name' / 'id author' for the Info dialog."""
+        ids = {}
+        for d, line in self.log[start:]:
+            if d == "<" and line.startswith("id "):
+                key, _, val = line[3:].partition(" ")
+                if key in ("name", "author") and val.strip():
+                    ids[f"uci_{key}"] = val.strip()
+        if ids:
+            try:
+                from .settings import load_engine_info, save_engine_info
+                if any(load_engine_info(self.path).get(k) != v for k, v in ids.items()):
+                    save_engine_info(self.path, ids)
+            except Exception:
+                pass
 
     def _kill(self):
         try:
