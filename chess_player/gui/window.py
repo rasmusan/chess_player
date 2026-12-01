@@ -97,7 +97,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._finished_tournament: Optional[dict] = None
         # Graph panel: which metrics to show, and the last data drawn
         sel = [m for m in load_gui_settings().get("graph_metrics", ["eval"])
-               if m in GRAPH_METRICS]
+               if m in GRAPH_METRICS + ("elo",)]
         self._graph_sel: set = set(sel or ["eval"])
         self._graph_hist: dict = {}
         self._piece_src  = pieces or self._load_pieces()   # PIL images at source size
@@ -403,6 +403,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
                               bg=self.GBG, highlightthickness=0)
         self._gcv.pack(fill="both", expand=True)
         self._gcv.bind("<Configure>", lambda e: self._draw_graph())
+        self._bind_graph_hover()
 
         # ── Bottom bars, packed bottom-up: buttons, move list, status ──
         bf = tk.Frame(r, bg="#222222", pady=6, padx=10)

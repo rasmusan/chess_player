@@ -1,4 +1,5 @@
-"""Graph panel next to the board: eval / depth / nodes per move."""
+"""Graph panel next to the board: eval / depth / nodes per move, and the
+tournament's Elo estimate per round."""
 
 from typing import Optional
 from ..formatting import fmt_count
@@ -21,13 +22,30 @@ class GraphMixin:
         tk.Label(bar, text="Show:", font=self._font(9), fg="#777777",
                  bg=self.GBG).pack(side="left", padx=(8, 4))
         self._graph_btns = {}
-        for m, label in (("eval", "Eval"), ("depth", "Depth"), ("nodes", "Nodes")):
+        for m, label in (("eval", "Eval"), ("depth", "Depth"), ("nodes", "Nodes"),
+                         ("elo", "Elo")):
             b = tk.Label(bar, text=label, font=self._font(9, "bold"),
                          padx=8, pady=2, cursor="hand2")
             b.pack(side="left", padx=2)
             b.bind("<Button-1>", lambda e, m=m: self._toggle_graph_metric(m))
             self._graph_btns[m] = b
+        # Elo is offered only while the shown tournament estimates Elo
+        self._graph_btns["elo"].pack_forget()
         self._style_graph_btns()
+
+    def _show_elo_graph_btn(self, on: bool):
+        b = self._graph_btns["elo"]
+        if on and not b.winfo_ismapped():
+            b.pack(side="left", padx=2)
+        elif not on:
+            b.pack_forget()
+
+    def _elo_graph_on(self) -> bool:
+        return "elo" in self._graph_sel and bool(getattr(self, "_t_elo_data", None))
+
+    def _bind_graph_hover(self):
+        self._gcv.bind("<Motion>", self._elo_hover)
+        self._gcv.bind("<Leave>", lambda e: (self._gcv.delete("hover"), self._hide_tip()))
 
     def _style_graph_btns(self):
         for m, b in self._graph_btns.items():
@@ -37,13 +55,16 @@ class GraphMixin:
 
     def _toggle_graph_metric(self, metric: str):
         if metric in self._graph_sel:
-            if len(self._graph_sel) == 1:
+            shown = [m for m in GRAPH_METRICS if m in self._graph_sel]
+            if self._elo_graph_on():
+                shown.append("elo")
+            if shown == [metric]:
                 return   # keep at least one graph
             self._graph_sel.discard(metric)
         else:
             self._graph_sel.add(metric)
         self._style_graph_btns()
-        save_gui_settings({"graph_metrics": [m for m in GRAPH_METRICS
+        save_gui_settings({"graph_metrics": [m for m in GRAPH_METRICS + ("elo",)
                                               if m in self._graph_sel]})
         self._draw_graph()
 
@@ -67,13 +88,23 @@ class GraphMixin:
         c.delete("all")
         c.create_rectangle(0, 0, W, H, fill=self.GBG, outline="")
 
-        metrics = [m for m in GRAPH_METRICS if m in self._graph_sel] or ["eval"]
-        LEG = round(50 * k)
+        self._elo_geom = None
+        metrics = [m for m in GRAPH_METRICS if m in self._graph_sel]
+        elo = self._elo_graph_on()
+        if not metrics and not elo:
+            metrics = ["eval"]
+        cards = metrics + (["elo"] if elo else [])   # Elo always lowest
+        LEG = round(50 * k) if metrics else 0   # White/Black legend
         GAP = round(12 * k)   # space between the graph cards
-        sec = (H - LEG - GAP * (len(metrics) - 1)) / len(metrics)
-        for j, m in enumerate(metrics):
+        sec = (H - LEG - GAP * (len(cards) - 1)) / len(cards)
+        for j, m in enumerate(cards):
+            if m == "elo":
+                self._plot_elo(j * (sec + GAP), sec)
+                continue
             w_vals, b_vals = self._graph_hist.get(m, ([], []))
             self._plot_metric(m, j * (sec + GAP), sec, w_vals, b_vals)
+        if not metrics:
+            return
 
         # Legend — Black on top, White below (mirrors board orientation)
         ML = round(50 * k)
@@ -186,3 +217,119 @@ class GraphMixin:
             elif len(pts) == 1:
                 x, y = gx(pts[0][0]), gy(pts[0][1])
                 c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
+
+    # ── Elo graph (tournament with Elo estimate) ──
+
+    def _plot_elo(self, top: float, height: float):
+        """Elo after each round (x) per engine, as a card like the others,
+        with a legend (highest current Elo first) at its bottom."""
+        c, e = self._gcv, self._t_elo_data
+        k = self._scale
+        W = self._gw_now
+        INSET = 6
+        f, fl = self._font(9), self._font(8)
+        lh, llh = f.metrics("linespace"), fl.metrics("linespace")
+        names, hist = e["names"], e["history"]
+        c.create_rectangle(INSET, top, W - INSET, top + height,
+                           fill=self.GCARD, outline="#3a3a3a")
+        c.create_text(INSET + 8, top + 12 * k, text="Elo estimate (per round)",
+                      fill="#bbbbbb", font=self._font(9, "bold"), anchor="w")
+
+        # Legend layout: entries flow left to right
+        SW = round(16 * k)   # swatch length
+        legend, x, y = [], INSET + 8, 0
+        for i in sorted(range(len(names)), key=lambda i: (-hist[-1][i], i)):
+            name = names[i]
+            label = name[:16] + ("…" if len(name) > 16 else "") + ("*" if e["fixed"][i] else "")
+            w = SW + 4 + fl.measure(label) + 12
+            if x + w > W - INSET - 4 and x > INSET + 8:
+                x, y = INSET + 8, y + llh + 2
+            legend.append((i, label, x, y))
+            x += w
+        leg_h = y + llh + 8
+
+        ML, MR, MT = round(50 * k), 16, round(26 * k)
+        MB = lh + 6   # x labels
+        pw = max(10, W - ML - MR)
+        y0 = top + MT
+        ph = max(10.0, height - MT - MB - leg_h)
+        vals = [v for row in hist for v in row]
+        lo, hi = min(vals), max(vals)
+        if hi - lo < 50:
+            mid = (hi + lo) / 2
+            lo, hi = mid - 25, mid + 25
+        step = next((s for s in (10, 20, 25, 50, 100, 200, 250, 500, 1000)
+                     if ph * s / (hi - lo) >= 16 * k), 2000)
+        lo = (lo // step) * step
+        hi = -(-hi // step) * step
+        R = len(hist) - 1   # rounds played
+
+        def gx(r):
+            return ML + (pw * r / R if R else pw / 2)
+
+        def gy(v):
+            return y0 + ph * (1 - (v - lo) / (hi - lo))
+
+        self._elo_geom = (ML, y0, pw, ph, R, gx, gy)
+        v = lo
+        while v <= hi + 1e-9:
+            yy = gy(v)
+            c.create_line(ML, yy, ML + pw, yy, fill="#666", dash=(2, 3))
+            c.create_text(ML - 5, yy, text=f"{v:g}", fill="#9a9a9a", font=f, anchor="e")
+            v += step
+        xstep = next((s for s in (1, 2, 5, 10, 20, 50, 100, 200, 500)
+                      if not R or pw * s / R >= f.measure("000") + 6), 1000)
+        for r in range(0, R + 1, xstep):
+            c.create_text(gx(r), y0 + ph + 3, text=str(r), fill="#9a9a9a", font=f,
+                          anchor="n")
+        c.create_rectangle(ML, y0, ML + pw, y0 + ph, outline="#4a4a4a")
+
+        for i in range(len(names)):
+            color, dash = self._elo_color(i)
+            pts = [coord for r in range(R + 1) for coord in (gx(r), gy(hist[r][i]))]
+            if R:
+                c.create_line(*pts, fill=color, width=2, dash=dash)
+            else:
+                c.create_oval(pts[0] - 4, pts[1] - 4, pts[0] + 4, pts[1] + 4,
+                              fill=color, outline="")
+
+        # Legend (text in the text color; the swatch carries the identity)
+        ly0 = y0 + ph + MB
+        for i, label, x, y in legend:
+            color, dash = self._elo_color(i)
+            yy = ly0 + y + llh / 2
+            c.create_line(x, yy, x + SW, yy, fill=color, width=2, dash=dash)
+            c.create_text(x + SW + 4, yy, text=label, fill="#bbbbbb", font=fl, anchor="w")
+
+    def _elo_hover(self, event):
+        """Crosshair at the nearest round of the Elo graph, with all ratings
+        in a tooltip."""
+        c, e = self._gcv, getattr(self, "_t_elo_data", None)
+        c.delete("hover")
+        geom = getattr(self, "_elo_geom", None)
+        if not e or not geom:
+            self._hide_tip()
+            return
+        ML, y0, pw, ph, R, gx, gy = geom
+        if not (ML - 4 <= event.x <= ML + pw + 4 and y0 - 4 <= event.y <= y0 + ph + 4):
+            self._hide_tip()
+            return
+        r = max(0, min(R, round((event.x - ML) / pw * R) if R else 0))
+        x = gx(r)
+        c.create_line(x, y0, x, y0 + ph, fill="#777777", tags="hover")
+        for i, v in enumerate(e["history"][r]):
+            color, _ = self._elo_color(i)
+            y = gy(v)
+            c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline=self.GCARD,
+                          width=2, tags="hover")
+        order = sorted(range(len(e["names"])), key=lambda i: -e["history"][r][i])
+        w = max(len(n) for n in e["names"])
+        lines = ["Start" if r == 0 else f"After round {r}"]
+        lines += [f"{e['names'][i]:<{w}}  {e['history'][r][i]:>5.0f}"
+                  + ("*" if e["fixed"][i] else "") for i in order]
+        text = "\n".join(lines)
+        if getattr(self, "_tip", None) is not None and getattr(self, "_tip_text", None) == text:
+            self._move_tip(event)
+            return
+        self._show_tip(event, text)
+        self._tip_text = text

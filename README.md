@@ -61,7 +61,7 @@ Click **♛ Tournament**:
 - **Engines:** select 2 or more (*Add all* / *Remove all*, or *Add engine…* from disk).
 - **Format:** *Round robin* (number of rounds, each engine meets every other once per round) or *Swiss* (matches per engine; in each round, engines with similar scores meet, and the bottom boards play first).
 - **Time / increment** for all games, and **Pause before each match**.
-- **Estimate Elo:** adds an Elo column to the standings. Engines with a known Elo (set with *Info…*) start there; the rest start at the *Start Elo*. After each game a rating changes by at most the *Max change per game*: two equally rated engines trade half of it. *Keep known Elo fixed* anchors engines with a known Elo (marked `*`). *Show Elo graph* below the standings plots each engine's Elo per round. Elo can also be switched on or changed during a tournament; it is recomputed from all games played.
+- **Estimate Elo:** adds an Elo column to the standings. Engines with a known Elo (set with *Info…*) start there; the rest start at the *Start Elo*. After each game a rating changes by at most the *Max change per game*: two equally rated engines trade half of it. *Keep known Elo fixed* anchors engines with a known Elo (marked `*`). The **Elo** button in the graph panel (next to Eval / Depth / Nodes) plots each engine's Elo per round, below the other graphs; turn those off to see it larger. Click an engine in the standings for its matches and the Elo it gained or lost in each. Elo can also be switched on or changed during a tournament; it is recomputed from all games played.
 
 A tournament starts paused with the first pairing on the board. Press ▶ to play. The panel on the right shows the standings (points, then Sonneborn-Berger) and the results.
 
