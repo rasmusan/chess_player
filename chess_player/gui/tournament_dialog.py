@@ -34,6 +34,7 @@ class TournamentDialogMixin:
                 return
             locked = not restart["fresh"]
             start_cb = self._tournament_restart_cb
+        engines_editable = locked and restart.get("engines_editable", False)
         tk = self._tk
         BG, FG, DIM = "#1a1a1a", "#cccccc", "#888888"
         ENTRY = dict(font=self._font(10), width=9, bg="#2e2e2e", fg="white",
@@ -135,11 +136,12 @@ class TournamentDialogMixin:
                   activeforeground="white", cursor="hand2")
         ef = tk.Frame(left, bg=BG)
         ef.grid(row=2, column=0, sticky="w")
-        tk.Button(ef, text="Add engine…", command=_browse, **SB).pack(side="left")
-        tk.Button(ef, text="Add all", command=lambda: _select_all(True), **SB
-                  ).pack(side="left", padx=(8, 0))
-        tk.Button(ef, text="Remove all", command=lambda: _select_all(False), **SB
-                  ).pack(side="left", padx=(8, 0))
+        add_btn = tk.Button(ef, text="Add engine…", command=_browse, **SB)
+        add_btn.pack(side="left")
+        all_btn = tk.Button(ef, text="Add all", command=lambda: _select_all(True), **SB)
+        all_btn.pack(side="left", padx=(8, 0))
+        none_btn = tk.Button(ef, text="Remove all", command=lambda: _select_all(False), **SB)
+        none_btn.pack(side="left", padx=(8, 0))
 
         def _info(k=None):
             """Info dialog for engine k (default: the last one clicked)."""
@@ -366,9 +368,13 @@ class TournamentDialogMixin:
         count_var.trace_add("write", _update)
         _update()
 
+        def _norm(pth):
+            return os.path.normcase(os.path.abspath(pth))
+
         def _apply_running():
-            """Change rounds / matches, pausing and engine loading of the
-            running tournament."""
+            """Change rounds / matches, pausing, engine loading, Elo settings
+            and (round robin, Elo estimate) the engines of the running
+            tournament."""
             try:
                 count = int(count_var.get())
                 if not min_count <= count <= 999:
@@ -383,6 +389,32 @@ class TournamentDialogMixin:
             # Read everything before the dialog (and its widgets) is destroyed
             ch = {"count": count, "auto_pause": auto_var.get(),
                   "load_two": load_two_var.get(), "elo": elo}
+            if engines_editable:
+                sel = [items[k][1] for k in lb.curselection()]
+                if len(sel) < 2:
+                    msg.config(text="Select at least 2 engines.")
+                    return
+                chosen = {_norm(p) for p in sel}
+                gone = [k for k, p in enumerate(restart["engines"]) if _norm(p) not in chosen]
+                playing = {_norm(p) for p in restart["playing"]}
+                busy = [restart["names"][k] for k in gone
+                        if _norm(restart["engines"][k]) in playing]
+                if busy:
+                    msg.config(text=f"{', '.join(busy)} is playing the current game — "
+                                    f"remove it after that game.")
+                    return
+                lost = sum(restart["games"][k] for k in gone)
+                if lost:
+                    from tkinter import messagebox
+                    who = ", ".join(restart["names"][k] for k in gone)
+                    if not messagebox.askyesno(
+                            "Remove engines",
+                            f"Remove {who} from the tournament?\n\n"
+                            f"{'Its' if len(gone) == 1 else 'Their'} {lost} "
+                            f"game{'s' if lost != 1 else ''} will be removed from the "
+                            f"standings and the Elo estimate.", parent=win):
+                        return
+                ch["engines"] = sel
             defaults = _save_elo_settings(
                 {**load_tournament_settings(), COUNT_KEYS[restart["format"]]: count,
                  "auto_pause": ch["auto_pause"], "load_two": ch["load_two"]})
@@ -478,14 +510,17 @@ class TournamentDialogMixin:
             def _lock(w):
                 for ch in w.winfo_children():
                     if ch not in (count_sb, auto_cb, load_two_cb, count_lbl, games_lbl, msg,
-                                  info_btn, *elo_widgets, *tabs.values()):
+                                  info_btn, *elo_widgets, *tabs.values(),
+                                  *((lb, vsb, add_btn, all_btn, none_btn)
+                                    if engines_editable else ())):
                         try:
                             ch.config(state="disabled", cursor="")
                         except tk.TclError:
                             pass
                     _lock(ch)
             _lock(win)
-            lb.config(selectbackground="#2a3a10")
+            if not engines_editable:
+                lb.config(selectbackground="#2a3a10")
 
         tk.Button(win, text="Continue from file…", font=self._font(9), bg="#3a3a3a",
                   fg="#ffcc44", relief="flat", padx=10, pady=4, activebackground="#555555",
@@ -515,8 +550,13 @@ class TournamentDialogMixin:
                   cursor="hand2", command=win.destroy).pack(side="left")
         note = None
         if locked and restart["done"]:
-            note = ("The tournament is finished: raise the rounds / matches\n"
-                    "and Apply to extend it, or Stop to end it.")
+            note = ("The tournament is finished: raise the rounds / matches"
+                    + (" or add engines" if engines_editable else "")
+                    + "\nand Apply to extend it, or Stop to end it.")
+        elif locked and engines_editable:
+            note = ("Added engines first play the games they missed; removed engines\n"
+                    "take their games with them. The time control can only be\n"
+                    "changed before the first game.")
         elif locked:
             note = "Engines and time control can only be changed before the first game."
         elif restart:

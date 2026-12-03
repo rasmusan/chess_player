@@ -1,6 +1,7 @@
 """Tournament logic tests. Run from the repository root:  python -m unittest"""
 
 import unittest
+from collections import Counter
 
 from chess_player.tournament import Tournament
 
@@ -68,6 +69,58 @@ class ExtendTest(unittest.TestCase):
         self.assertEqual(t2.total_rounds, 3)
         self.assertEqual(len(t2.games), 4)
         self.assertEqual(len(t2.pairings(2)[0]), 2)
+
+
+class EngineChangeTest(unittest.TestCase):
+    def play_all(self, t: Tournament, rnd: int = 0):
+        while t.has_round(rnd):
+            for w, b in t.pairings(rnd)[0]:
+                if not t.has_game(rnd, w, b):
+                    t.record(rnd, w, b, "1-0")
+            rnd += 1
+
+    def test_rr_added_engine_catches_up_and_all_pairs_play(self):
+        t = Tournament(list("abcdef"), "rr", 2)
+        for r in range(6):   # past the first cycle (5 rounds)
+            play_round(t, r)
+        t.add_engine("x")
+        rnd = t.next_round(0)
+        first = t.pairings(rnd)[0]
+        self.assertIn(6, first[0])   # x plays first
+        self.play_all(t, rnd)
+        meetings = Counter(frozenset((g["white"], g["black"])) for g in t.games)
+        self.assertEqual(len(meetings), 21)
+        self.assertEqual(set(meetings.values()), {2})
+
+    def test_rr_removed_engine_takes_its_games(self):
+        t = Tournament(list("abcde"), "rr", 1)
+        play_round(t, 0)
+        play_round(t, 1)
+        t.remove_engine(1)
+        self.assertTrue(all(1 not in (g["white"], g["black"]) or t.names[1] == "c"
+                            for g in t.games))
+        self.assertEqual(t.names, list("acde"))
+        self.play_all(t, t.next_round(0))
+        meetings = Counter(frozenset((g["white"], g["black"])) for g in t.games)
+        self.assertEqual((len(meetings), set(meetings.values())), (6, {1}))
+        t2 = Tournament.from_dict(t.to_dict())
+        self.assertEqual(t2._rr, t._rr)
+
+    def test_elo_added_engine_catches_up(self):
+        t = Tournament(list("abcd"), "elo", 4)
+        for r in range(2):
+            for w, b in t.pairings(r)[0]:
+                t.record(r, w, b, "1-0")
+        t.add_engine("x")
+        rnd = t.next_round(2)
+        self.assertEqual({p for pair in t.pairings(rnd)[0] for p in pair} & {4}, {4})
+        self.play_all(t, rnd)
+        per = [0] * t.n
+        for g in t.games:
+            per[g["white"]] += 1
+            per[g["black"]] += 1
+        self.assertTrue(all(c >= 4 for c in per))
+        self.assertEqual(per[4], 4)
 
 
 if __name__ == "__main__":

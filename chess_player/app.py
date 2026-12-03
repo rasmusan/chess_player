@@ -12,7 +12,7 @@ from .game import Game, print_summary
 from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
-from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
+from .settings import default_time_control, engine_elo, engine_elo_fixed, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
 from .tournament import FORMAT_NAMES, Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
@@ -270,7 +270,16 @@ def run_gui(args):
             fresh = not t.games and not ctl["game_started"]
             min_c = 1 if fresh else t.min_count(ctl["round"])
             st = ctl["make_state"]()
+            games = [0] * t.n
+            for g in t.games:
+                games[g["white"]] += 1
+                games[g["black"]] += 1
+            # Engines of a game that is in progress (paused) can't be removed
+            cur = t.current if ctl["in_game"] else None
             return {"fresh": fresh, "done": bool(tour.get("done")),
+                    "engines_editable": t.fmt in ("rr", "elo"),
+                    "games": games,
+                    "playing": [st["engines"][i]["path"] for i in cur[1:]] if cur else [],
                     "format": t.fmt, "count": t.count,
                     "min_count": min_c, "auto_pause": tour["auto_pause"],
                     "engines": [e["path"] for e in st["engines"]],
@@ -279,8 +288,11 @@ def run_gui(args):
                     "name": st["name"], "autosave": st["autosave"]}
 
     def edit_tournament(ch: dict):
-        """Main thread: change rounds / matches, auto-pause and engine loading
-        of the running tournament ({"count", "auto_pause", "load_two", "elo"})."""
+        """Main thread: change rounds / matches, auto-pause, engine loading,
+        Elo settings and (round robin, Elo estimate) the engines of the
+        running tournament ({"count", "auto_pause", "load_two", "elo",
+        "engines": [path, ...]}). A changed schedule is planned anew; while
+        a game is in progress (paused), after that game."""
         tour = state["tournament"]
         ctl = tour and tour.get("ctl")
         if not ctl:
@@ -301,18 +313,68 @@ def run_gui(args):
         tour["load_two"] = load_two
         with ctl["lock"]:
             t = ctl["tourney"]
-            if "count" in ch and int(ch["count"]) != t.count:
-                t.set_count(max(int(ch["count"]), t.min_count(ctl["round"])))
+            replan = False
             if "elo" in ch:   # Elo is recomputed from all games played
                 t.elo = check_elo_config(ch["elo"])
-            # A finished tournament given more rounds plays on (see wait_finished)
-            extended = bool(tour.get("done")) and t.total_rounds > ctl["round"] + 1
+            if "count" in ch and int(ch["count"]) != t.count:
+                t.set_count(max(int(ch["count"]), t.min_count(ctl["round"])),
+                            restructure=False)
+                replan = True
+            if ch.get("engines") is not None and t.fmt in ("rr", "elo"):
+                replan |= change_engines(tour, ctl, t, ch["engines"])
+            if replan:
+                if ctl["in_game"]:
+                    ctl["restructure"] = True   # after the game (run_tournament)
+                else:
+                    t.restructure()
+                ctl["replan"] = True
+            # A finished tournament with more games to play plays on (see wait_finished)
+            extended = bool(tour.get("done")) and t.has_round(t.next_round(ctl["round"] + 1))
         ctl["autosave"]()
         if extended:
             gui.show_tournament_extended()
             gui.update(status="Tournament extended — press ▶ to play the next game")
         gui._render_tournament(ctl["snap"]("finished" if tour.get("done") and not extended
                                            else "running"))
+
+    def change_engines(tour: dict, ctl: dict, t: Tournament, paths: list) -> bool:
+        """Under ctl["lock"]: make the tournament's engines `paths`. Removed
+        engines leave with their games; added ones catch up first (see
+        Tournament.restructure, called by the caller). True if changed."""
+        def norm(p):
+            return os.path.normcase(os.path.abspath(p))
+        engines = ctl["engines"]
+        want = {norm(p) for p in paths}
+        have = {norm(e.path) for e in engines}
+        removed = [i for i, e in enumerate(engines) if norm(e.path) not in want]
+        added = [p for p in paths if norm(p) not in have]
+        if not (removed or added) or len(engines) - len(removed) + len(added) < 2:
+            return False
+        gone = []
+        for i in reversed(removed):
+            eng = engines.pop(i)
+            if eng in tour["engines"]:
+                tour["engines"].remove(eng)
+            t.remove_engine(i, restructure=False)
+            gone.append(eng)
+        threading.Thread(target=lambda: [e.quit() for e in gone], daemon=True).start()
+        for p in added:
+            base = os.path.splitext(os.path.basename(p))[0]
+            name, k = base, 2
+            while name in t.names:
+                name, k = f"{base} #{k}", k + 1
+            eng = UCIEngine(p, name)   # started when its first game starts
+            engines.append(eng)
+            tour["engines"].append(eng)
+            t.add_engine(name, restructure=False)
+            if t.elo is not None:
+                t.elo["known"][name] = engine_elo(p)
+                t.elo["fixed"][name] = engine_elo_fixed(p)
+            save_engine_history(p)
+        names = [e.name for e in gone]
+        print(f"  Tournament engines changed: +{len(added)} -{len(removed)}"
+              + (f" (removed {', '.join(names)})" if names else ""))
+        return True
 
     def restart_tournament(cfg: dict):
         """Main thread: replace a tournament that has not played a game yet
@@ -458,8 +520,12 @@ def run_gui(args):
                 return tourney.snapshot(status, tc_text)
 
         # For editing from the GUI while paused (see edit_tournament)
+        # replan: the schedule changed (engines / count), so the loop picks
+        # the next game anew; restructure: plan it after the game in progress
         ctl = {"lock": lock, "tourney": tourney, "round": 0, "game_started": False,
-               "make_state": make_state, "autosave": autosave, "snap": snap}
+               "make_state": make_state, "autosave": autosave, "snap": snap,
+               "engines": engines, "in_game": False, "replan": False,
+               "restructure": False}
         tour["ctl"] = ctl
 
         autosave()
@@ -467,12 +533,16 @@ def run_gui(args):
         gui.update(tournament=snap())
 
         def wait_resume() -> bool:
-            """Block while paused. False if the tournament was stopped."""
+            """Block while paused. False if the tournament was stopped. Also
+            returns (True) when the schedule changed, so the next game is
+            picked anew (ctl["replan"])."""
             if not gui._resume_event.is_set() and not stop.is_set():
                 gui.update(status="Tournament paused — press ▶ to play the next game")
             while not gui._resume_event.wait(timeout=0.1):
                 if stop.is_set():
                     return False
+                if ctl["replan"]:
+                    return True
             return not stop.is_set()
 
         def wait_finished() -> bool:
@@ -489,18 +559,23 @@ def run_gui(args):
             gui.update(call=gui.show_tournament_done, tournament=final_snap,
                        status=msg + " — press ✓ to end it, or extend it with ♛ Tournament")
             while not stop.wait(timeout=0.1):
+                if not ctl["replan"]:
+                    continue
                 with lock:
-                    if tourney.total_rounds > rnd:
+                    if tourney.has_round(tourney.next_round(rnd)):
                         tour["done"] = False
                         return True
+                    ctl["replan"] = False
             return False
 
         rnd = 0
         finished = False
         while not stop.is_set():
             with lock:
-                # The number of rounds may change while paused
-                more = rnd < tourney.total_rounds
+                if ctl["replan"]:   # engines or rounds changed while paused
+                    ctl["replan"] = False
+                    rnd = tourney.next_round(rnd)
+                more = tourney.has_round(rnd)
             if not more:
                 if wait_finished():
                     continue   # extended: play the new rounds
@@ -516,9 +591,12 @@ def run_gui(args):
                 # Play the bottom boards first, so the leaders meet last
                 pairs = pairs[::-1]
             for wi, bi in pairs:
-                if tourney.has_game(rnd, wi, bi):
-                    continue   # played before the tournament was resumed
-                we, be = engines[wi], engines[bi]
+                with lock:
+                    if ctl["replan"]:
+                        break
+                    if tourney.has_game(rnd, wi, bi):
+                        continue   # played before the tournament was resumed
+                    we, be = engines[wi], engines[bi]
                 if tour["load_two"]:
                     # Unload the engines that don't play this game; the
                     # game loads its two when it starts
@@ -541,14 +619,23 @@ def run_gui(args):
                 if not wait_resume():
                     tourney.current = None
                     break
+                if ctl["replan"]:
+                    break   # the engines changed while paused: pick the game anew
                 ctl["game_started"] = True
+                ctl["in_game"] = True
                 print(f"\n=== Tournament round {rnd + 1}, game {len(tourney.games) + 1}"
                       f"/{tourney.total_games}: {we.name} vs {be.name} ===")
                 game = Game(we, be, t_time, t_inc, gui, stop,
                             resume_event=gui._resume_event,
                             event=f"{fmt_name} tournament", round_=str(rnd + 1))
                 result, _pgn = game.run()
-                tourney.current = None
+                with lock:
+                    tourney.current = None
+                    # Engines may have been added / removed meanwhile: find
+                    # this game's engines by identity
+                    ok = we in engines and be in engines
+                    if ok:
+                        wi, bi = engines.index(we), engines.index(be)
                 if game.failed_engine is not None and not stop.is_set():
                     # Could not be loaded for this game: it loses by forfeit
                     result = "0-1" if game.failed_engine is we else "1-0"
@@ -569,16 +656,23 @@ def run_gui(args):
                         print(f"  {crashed.name}: restart failed ({e})")
                         gui.update(status=f"{crashed.name} could not be restarted: {e}")
                 if stop.is_set() or result == "*":
+                    ctl["in_game"] = False
                     break
                 with lock:
-                    tourney.record(rnd, wi, bi, result, game.reason)
+                    if ok:
+                        tourney.record(rnd, wi, bi, result, game.reason)
+                    ctl["in_game"] = False
+                    if ctl["restructure"]:   # changed during the game
+                        ctl["restructure"] = False
+                        tourney.restructure()
                 autosave()
                 update_engine_elos()
                 gui.update(tournament=snap())
                 # Short pause so the final position and result can be seen
                 if stop.wait(timeout=2.5):
                     break
-            rnd += 1
+            if not ctl["replan"]:
+                rnd += 1
 
         for eng in engines:
             eng.quit()

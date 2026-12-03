@@ -144,11 +144,17 @@ class Tournament:
                          who have not met yet, balancing colors. With an odd
                          number of engines one gets a bye worth 1 point.
     Elo estimate ("elo"): `count` = number of matches per engine. Each round
-                         pairs engines at random, only with opponents whose
-                         current Elo estimate is within `elo["max_diff"]`
-                         (0 = any), preferring opponents not met yet. An
-                         engine without an opponent in range sits out (no
-                         points). Standings are by Elo.
+                         pairs the engines that have played the fewest games
+                         (and fewer than `count`) at random, only with
+                         opponents whose current Elo estimate is within
+                         `elo["max_diff"]` (0 = any), preferring opponents
+                         not met yet. An engine without an opponent in range
+                         gets no more games. Standings are by Elo.
+
+    Engines can be added to and removed from round robin and Elo estimate
+    tournaments (add_engine / remove_engine, then restructure): an added
+    engine first plays the games it missed; a removed one takes its games
+    with it.
 
     Tie-break: Sonneborn-Berger (SB) = sum of the final scores of the opponents
     this engine beat, plus half the scores of the opponents it drew with.
@@ -173,36 +179,169 @@ class Tournament:
         self.elo: Optional[dict] = None
         if fmt == "elo":
             self.elo = check_elo_config(ELO_DEFAULTS)
-        if fmt == "rr":
-            self._rr = self._round_robin_schedule()
-            self.total_rounds = len(self._rr)
-            self.total_games  = sum(len(pairs) for pairs, _ in self._rr)
-        else:
-            self.total_rounds = self.count
-            self.total_games  = self.count * (self.n // 2)
+        # Round robin schedule: [(pairs, sitting out)] per round
+        self._rr: list = self._round_robin_schedule() if fmt == "rr" else []
 
-    def set_count(self, count: int):
-        """Change the number of rounds (rr) / matches per engine (swiss) of a
-        running tournament. Earlier rounds keep their pairings."""
-        self.count = max(1, int(count))
+    @property
+    def total_rounds(self) -> int:
+        """Rounds in the schedule (Elo estimate: the rounds made so far)."""
         if self.fmt == "rr":
-            rr = self._round_robin_schedule()
-            self.total_games  = sum(len(pairs) for pairs, _ in rr)
-            self._rr = rr
-            self.total_rounds = len(rr)
-        else:
-            self.total_games  = self.count * (self.n // 2)
-            self.total_rounds = self.count
+            return len(self._rr)
+        if self.fmt == "swiss":
+            return self.count
+        return len(self._pairings)
+
+    @property
+    def total_games(self) -> int:
+        """Games in the whole tournament (Elo estimate: an estimate)."""
+        if self.fmt == "rr":
+            return sum(len(pairs) for pairs, _ in self._rr)
+        if self.fmt == "swiss":
+            return self.count * (self.n // 2)
+        g = self._games_per_engine()
+        return len(self.games) + (sum(max(0, self.count - x) for x in g) + 1) // 2
+
+    def set_count(self, count: int, restructure: bool = True):
+        """Change the number of rounds (rr) / matches per engine (swiss, elo)
+        of a running tournament. Games played keep their rounds. Without
+        `restructure`, call restructure() later (e.g. after the game in
+        progress)."""
+        self.count = max(1, int(count))
+        if self.fmt == "swiss":
             for r in [r for r in self._pairings if r >= self.count]:
                 del self._pairings[r]
+        elif restructure:
+            self.restructure()
 
     def min_count(self, started_round: int) -> int:
         """Smallest count that keeps round `started_round` (0-based) and the
         rounds before it."""
         if self.fmt == "rr":
-            per_cycle = len(self._rr) // self.count
-            return started_round // per_cycle + 1
+            per_pair = {}
+            for pairs, _ in self._rr[:started_round + 1]:
+                for a, b in pairs:
+                    k = (min(a, b), max(a, b))
+                    per_pair[k] = per_pair.get(k, 0) + 1
+            return max([1, *per_pair.values(), *self._meetings().values()])
+        if self.fmt == "elo":
+            return 1
         return started_round + 1
+
+    # ── Adding / removing engines (round robin, Elo estimate) ──
+
+    def add_engine(self, name: str, restructure: bool = True):
+        """A new engine joins; it first plays the games it missed."""
+        self.names.append(name)
+        self.n += 1
+        if restructure:
+            self.restructure()
+
+    def remove_engine(self, i: int, restructure: bool = True):
+        """Engine i leaves, with all its games; later engines move down one."""
+        def m(x):
+            return x - 1 if x > i else x
+
+        def mp(pairs):
+            return [(m(a), m(b)) for a, b in pairs if i not in (a, b)]
+
+        events = []
+        for e in self.events:
+            if e["type"] == "bye":
+                if e["player"] != i:
+                    events.append({**e, "player": m(e["player"])})
+            elif i not in (e["white"], e["black"]):
+                events.append({**e, "white": m(e["white"]), "black": m(e["black"])})
+        self.events = events
+        self._rr = [(mp(p), None if bye in (None, i) else m(bye)) for p, bye in self._rr]
+        self._pairings = {r: (mp(p), None if bye in (None, i) else m(bye))
+                          for r, (p, bye) in self._pairings.items()}
+        if self.current:
+            r, w, b = self.current
+            self.current = None if i in (w, b) else (r, m(w), m(b))
+        del self.names[i]
+        self.n -= 1
+        if restructure:
+            self.restructure()
+
+    def restructure(self):
+        """Plan the rest of the tournament anew after the engines or the
+        count changed. Games played stay in their rounds."""
+        self.current = None
+        if self.fmt == "rr":
+            self._rebuild_rr()
+        elif self.fmt == "elo":
+            # Keep made rounds up to the first one with unplayed games; that
+            # one keeps only its played games, later ones are made again
+            for r in sorted(self._pairings):
+                pairs, _ = self._pairings[r]
+                played = [p for p in pairs if self.has_game(r, *p)]
+                if len(played) == len(pairs):
+                    continue
+                for r2 in [r2 for r2 in self._pairings if r2 >= r]:
+                    del self._pairings[r2]
+                if played:
+                    self._pairings[r] = (played, None)
+                break
+
+    def _rebuild_rr(self):
+        """Rounds with games played stay (with only their played games); the
+        rest is a fresh schedule for the current engines without the games
+        already played (a pair's earliest games; colors balanced per pair).
+        A new engine's missed
+        games are early in the fresh schedule, so it catches up first."""
+        games = self.games
+        last = max((g["round"] for g in games), default=-1)
+        frozen = []
+        for r in range(last + 1):
+            played = [(g["white"], g["black"]) for g in games if g["round"] == r]
+            old = self._rr[r] if r < len(self._rr) else ([], None)
+            if sorted(map(tuple, old[0])) == sorted(played):
+                frozen.append((list(map(tuple, old[0])), old[1]))   # as scheduled
+            else:
+                frozen.append((played, None))
+        fresh = self._round_robin_schedule()
+        left = dict(self._meetings())   # games played per pair
+        # White games per (pair, engine), to balance each pair's colors
+        whites = {}
+        for g in games:
+            key = (min(g["white"], g["black"]), max(g["white"], g["black"]))
+            whites[key, g["white"]] = whites.get((key, g["white"]), 0) + 1
+        rest = []
+        for pairs, bye in fresh:
+            todo = []
+            for a, b in pairs:
+                key = (min(a, b), max(a, b))
+                if left.get(key, 0) > 0:   # the earliest games of a pair are played
+                    left[key] -= 1
+                    continue
+                wa, wb = whites.get((key, a), 0), whites.get((key, b), 0)
+                if wa > wb:
+                    a, b = b, a
+                whites[key, a] = whites.get((key, a), 0) + 1
+                todo.append((a, b))
+            if todo:
+                rest.append((todo, bye))
+        self._rr = frozen + rest
+
+    def has_round(self, rnd: int) -> bool:
+        """True if round `rnd` has (or, for an Elo estimate, will have) games."""
+        if self.fmt == "rr":
+            return rnd < len(self._rr)
+        if self.fmt == "swiss":
+            return rnd < self.count
+        return rnd < len(self._pairings) or (rnd == len(self._pairings)
+                                             and bool(self._elo_need()[0]))
+
+    def next_round(self, rnd: int) -> int:
+        """The round to continue with after restructure() (swiss: `rnd`)."""
+        if self.fmt == "swiss":
+            return rnd
+        rounds = (enumerate(p for p, _ in self._rr) if self.fmt == "rr" else
+                  ((r, self._pairings[r][0]) for r in sorted(self._pairings)))
+        for r, pairs in rounds:
+            if any(not self.has_game(r, a, b) for a, b in pairs):
+                return r
+        return len(self._rr) if self.fmt == "rr" else len(self._pairings)
 
     # ── Results ──
 
@@ -228,6 +367,7 @@ class Tournament:
 
     def to_dict(self) -> dict:
         return {"names": list(self.names), "format": self.fmt, "count": self.count,
+                "schedule": [[[list(p) for p in pairs], bye] for pairs, bye in self._rr],
                 "elo": dict(self.elo) if self.elo else None,
                 "events": [dict(e) for e in self.events],
                 "pairings": {str(r): {"pairs": [list(p) for p in pairs], "bye": bye}
@@ -238,9 +378,16 @@ class Tournament:
         """Inverse of to_dict. Raises ValueError/KeyError/TypeError on bad data."""
         t = cls([str(n) for n in d["names"]], d["format"], int(d["count"]))
         idx = range(t.n)
+        if t.fmt == "rr" and d.get("schedule"):   # may differ: engines added / removed
+            t._rr = []
+            for pairs, bye in d["schedule"]:
+                pairs = [(int(a), int(b)) for a, b in pairs]
+                if any(a not in idx or b not in idx or a == b for a, b in pairs):
+                    raise ValueError("bad schedule")
+                t._rr.append((pairs, None if bye is None else int(bye)))
         for e in d.get("events", []):
             rnd = int(e["round"])
-            if not 0 <= rnd < t.total_rounds:
+            if rnd < 0 or (t.fmt != "elo" and rnd >= t.total_rounds):
                 raise ValueError(f"round out of range: {rnd}")
             if e["type"] == "bye":
                 if int(e["player"]) not in idx:
@@ -375,8 +522,10 @@ class Tournament:
             pairs, bye = self._rr[rnd]
             return list(pairs), bye
         if rnd not in self._pairings:
-            self._pairings[rnd] = (self._elo_pairings(rnd) if self.fmt == "elo"
-                                   else self._swiss_pairings(rnd))
+            made = self._elo_pairings(rnd) if self.fmt == "elo" else self._swiss_pairings(rnd)
+            if not made[0] and self.fmt == "elo":
+                return [], None
+            self._pairings[rnd] = made
         pairs, bye = self._pairings[rnd]
         return list(pairs), bye
 
@@ -459,39 +608,59 @@ class Tournament:
         md = float((self.elo or {}).get("max_diff") or 0)
         return md <= 0 or abs(ratings[a] - ratings[b]) <= md
 
-    def _elo_pairings(self, rnd: int) -> Tuple[list, None]:
-        """Random pairs among engines within max_diff of each other (by the
-        current estimate). Tries many random orders and keeps the one with
-        the most games, then the fewest rematches. Engines left without an
-        opponent sit out this round."""
+    def _games_per_engine(self) -> list:
+        g = [0] * self.n
+        for e in self.games:
+            g[e["white"]] += 1
+            g[e["black"]] += 1
+        return g
+
+    def _elo_need(self):
+        """(engines that still need games and have an opponent in range,
+        games per engine, in-range opponents per engine)."""
         ratings = self.elo_history()[-1]
-        met = self._meetings()
-        n_games = [len(self._colors(i)) for i in range(self.n)]
+        g = self._games_per_engine()
         ok = {i: [j for j in range(self.n) if j != i and self.elo_in_range(i, j, ratings)]
               for i in range(self.n)}
+        return [i for i in range(self.n) if g[i] < self.count and ok[i]], g, ok
+
+    def _elo_pairings(self, rnd: int) -> Tuple[list, None]:
+        """The engines furthest behind in games play (so a newly added one
+        catches up first), each against a random opponent within max_diff
+        (by the current estimate): preferably one also behind, then one
+        with few games, then one not met yet. Tries many random orders and
+        keeps the best."""
+        needy, g, ok = self._elo_need()
+        if not needy:
+            return [], None
+        lvl = min(g[i] for i in needy)
+        must = {i for i in needy if g[i] == lvl}
+        met = self._meetings()
         rng = random.Random()
         best, best_key = [], None
         for _ in range(300):
-            # Most constrained engines first; among equals, fewest games first
-            # (so with an odd number, one that has played more sits out)
-            order = sorted(range(self.n), key=lambda i: (len(ok[i]), n_games[i], rng.random()))
-            free, pairs, rematches = set(range(self.n)), [], 0
+            order = sorted(must, key=lambda i: (len(ok[i]), rng.random()))
+            free, pairs = set(range(self.n)), []
+            covered = extra = rematches = 0
             for p in order:
                 if p not in free:
                     continue
                 cand = [q for q in ok[p] if q in free]
                 if not cand:
                     continue
-                m = min(met.get((min(p, q), max(p, q)), 0) for q in cand)
-                q = rng.choice([q for q in cand if met.get((min(p, q), max(p, q)), 0) == m])
+
+                def pref(q, p=p):
+                    return (q not in must, g[q], met.get((min(p, q), max(p, q)), 0))
+                top = min(pref(q) for q in cand)
+                q = rng.choice([q for q in cand if pref(q) == top])
                 free -= {p, q}
                 pairs.append((p, q))
-                rematches += m
-            key = (len(pairs), -rematches)
+                covered += 1 + (q in must)
+                extra += q not in must
+                rematches += top[2]
+            key = (covered, -extra, -rematches)
             if best_key is None or key > best_key:
                 best, best_key = pairs, key
-                if len(pairs) == self.n // 2 and rematches == 0:
-                    break
         return [self._assign_colors(a, b, rnd) for a, b in best], None
 
     def _pair_rec(self, order: list, met: dict, limit: int) -> Optional[list]:
@@ -556,7 +725,8 @@ class Tournament:
             current = (self.names[self.current[1]], self.names[self.current[2]])
         return {
             "title":    f"{fmt_name} · {self.n} engines",
-            "progress": (f"Round {max(rnd, 0) + 1}/{self.total_rounds} · "
+            "progress": (f"Round {max(rnd, 0) + 1}"
+                         f"{'' if self.fmt == 'elo' else f'/{self.total_rounds}'} · "
                          f"game {min(done + (1 if current else 0), self.total_games)}"
                          f"/{self.total_games}"),
             "tc":       tc_text,
