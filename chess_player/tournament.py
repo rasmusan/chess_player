@@ -3,6 +3,7 @@
 import datetime
 import json
 import os
+import random
 from typing import Optional, Tuple
 from .paths import DATA_DIR
 
@@ -106,22 +107,31 @@ def _game_points(result: str) -> Tuple[float, float]:
     return {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}.get(result, (0.0, 0.0))
 
 
-ELO_DEFAULTS = {"k": 32.0, "initial": 1500.0, "fixed_known": True}
+ELO_DEFAULTS = {"k": 32.0, "initial": 1500.0, "max_diff": 0.0}
 
 def check_elo_config(e) -> Optional[dict]:
-    """Validate an Elo config (or None = Elo off). Raises ValueError."""
+    """Validate an Elo config (or None = Elo off). Raises ValueError.
+    {"k", "initial", "max_diff" (0 = no limit), "known": {name: Elo or None}
+    at the start, "fixed": {name: bool}}. Older files have "fixed_known"
+    (all known Elos fixed) instead of "fixed"."""
     if not e:
         return None
     try:
         k, init = float(e["k"]), float(e["initial"])
+        max_diff = float(e.get("max_diff") or 0)
         known = {str(n): (None if v is None else float(v))
                  for n, v in (e.get("known") or {}).items()}
+        if "fixed" in e:
+            fixed = {str(n): bool(v) for n, v in (e["fixed"] or {}).items()}
+        else:
+            fixed = {n: bool(e.get("fixed_known")) for n in known}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid Elo settings") from None
-    if not (0 < k <= 1000) or not (-5000 < init < 10000):
+    if not (0 < k <= 1000) or not (-5000 < init < 10000) or not 0 <= max_diff < 10000:
         raise ValueError("invalid Elo settings")
-    return {"k": k, "initial": init, "fixed_known": bool(e.get("fixed_known")),
-            "known": known}
+    return {"k": k, "initial": init, "max_diff": max_diff, "known": known, "fixed": fixed}
+
+FORMAT_NAMES = {"rr": "Round robin", "swiss": "Swiss", "elo": "Elo estimate"}
 
 
 class Tournament:
@@ -133,6 +143,12 @@ class Tournament:
                          Each round pairs engines with equal or similar scores
                          who have not met yet, balancing colors. With an odd
                          number of engines one gets a bye worth 1 point.
+    Elo estimate ("elo"): `count` = number of matches per engine. Each round
+                         pairs engines at random, only with opponents whose
+                         current Elo estimate is within `elo["max_diff"]`
+                         (0 = any), preferring opponents not met yet. An
+                         engine without an opponent in range sits out (no
+                         points). Standings are by Elo.
 
     Tie-break: Sonneborn-Berger (SB) = sum of the final scores of the opponents
     this engine beat, plus half the scores of the opponents it drew with.
@@ -141,7 +157,7 @@ class Tournament:
     def __init__(self, names: list, fmt: str, count: int):
         if len(names) < 2:
             raise ValueError("a tournament needs at least 2 engines")
-        if fmt not in ("rr", "swiss"):
+        if fmt not in FORMAT_NAMES:
             raise ValueError(f"unknown tournament format: {fmt!r}")
         self.names = list(names)
         self.n     = len(names)
@@ -152,9 +168,11 @@ class Tournament:
         # Swiss pairings per round, fixed once made (they depend on results,
         # so a resumed tournament must not recompute a half-played round)
         self._pairings: dict = {}
-        # Elo estimate (None = off): {"k", "initial", "fixed_known",
-        # "known": {name: Elo or None}}, see elo_history()
+        # Elo estimate (None = off; always on for "elo"): see check_elo_config
+        # and elo_history()
         self.elo: Optional[dict] = None
+        if fmt == "elo":
+            self.elo = check_elo_config(ELO_DEFAULTS)
         if fmt == "rr":
             self._rr = self._round_robin_schedule()
             self.total_rounds = len(self._rr)
@@ -241,16 +259,16 @@ class Tournament:
             pairs = [(int(a), int(b)) for a, b in p["pairs"]]
             bye = None if p.get("bye") is None else int(p["bye"])
             t._pairings[int(r)] = (pairs, bye)
-        t.elo = check_elo_config(d.get("elo"))
+        t.elo = check_elo_config(d.get("elo")) or t.elo
         return t
 
     # ── Elo estimate ──
 
     def elo_fixed(self) -> list:
-        """Per engine: True if its Elo is known and kept fixed."""
+        """Per engine: True if its Elo is known and fixed (not estimated)."""
         e = self.elo or {}
-        known = e.get("known") or {}
-        return [bool(e.get("fixed_known")) and known.get(n) is not None for n in self.names]
+        known, fixed = e.get("known") or {}, e.get("fixed") or {}
+        return [bool(fixed.get(n)) and known.get(n) is not None for n in self.names]
 
     def elo_history(self) -> Optional[list]:
         """Ratings per engine at the start and after each round:
@@ -331,6 +349,14 @@ class Tournament:
             rows.append({"idx": i, "name": name, "games": w + d + l,
                          "wins": w, "draws": d, "losses": l,
                          "points": self.score(i), "sb": self.sb(i)})
+        if self.fmt == "elo":   # ranked by Elo estimate
+            elo = self.elo_history()[-1]
+            rows.sort(key=lambda r: (-elo[r["idx"]], r["idx"]))
+            for k, r in enumerate(rows):
+                prev = rows[k - 1] if k else None
+                same = prev and round(elo[prev["idx"]]) == round(elo[r["idx"]])
+                r["rank"] = prev["rank"] if same else k + 1
+            return rows
         rows.sort(key=lambda r: (-r["points"], -r["sb"], -r["wins"], r["idx"]))
         # Shared rank when points and tie-break are both equal
         for k, r in enumerate(rows):
@@ -349,7 +375,8 @@ class Tournament:
             pairs, bye = self._rr[rnd]
             return list(pairs), bye
         if rnd not in self._pairings:
-            self._pairings[rnd] = self._swiss_pairings(rnd)
+            self._pairings[rnd] = (self._elo_pairings(rnd) if self.fmt == "elo"
+                                   else self._swiss_pairings(rnd))
         pairs, bye = self._pairings[rnd]
         return list(pairs), bye
 
@@ -428,6 +455,45 @@ class Tournament:
             result = [(order[i], order[i + 1]) for i in range(0, len(order) - 1, 2)]
         return [self._assign_colors(a, b, rnd) for a, b in result], bye
 
+    def elo_in_range(self, a: int, b: int, ratings: list) -> bool:
+        md = float((self.elo or {}).get("max_diff") or 0)
+        return md <= 0 or abs(ratings[a] - ratings[b]) <= md
+
+    def _elo_pairings(self, rnd: int) -> Tuple[list, None]:
+        """Random pairs among engines within max_diff of each other (by the
+        current estimate). Tries many random orders and keeps the one with
+        the most games, then the fewest rematches. Engines left without an
+        opponent sit out this round."""
+        ratings = self.elo_history()[-1]
+        met = self._meetings()
+        n_games = [len(self._colors(i)) for i in range(self.n)]
+        ok = {i: [j for j in range(self.n) if j != i and self.elo_in_range(i, j, ratings)]
+              for i in range(self.n)}
+        rng = random.Random()
+        best, best_key = [], None
+        for _ in range(300):
+            # Most constrained engines first; among equals, fewest games first
+            # (so with an odd number, one that has played more sits out)
+            order = sorted(range(self.n), key=lambda i: (len(ok[i]), n_games[i], rng.random()))
+            free, pairs, rematches = set(range(self.n)), [], 0
+            for p in order:
+                if p not in free:
+                    continue
+                cand = [q for q in ok[p] if q in free]
+                if not cand:
+                    continue
+                m = min(met.get((min(p, q), max(p, q)), 0) for q in cand)
+                q = rng.choice([q for q in cand if met.get((min(p, q), max(p, q)), 0) == m])
+                free -= {p, q}
+                pairs.append((p, q))
+                rematches += m
+            key = (len(pairs), -rematches)
+            if best_key is None or key > best_key:
+                best, best_key = pairs, key
+                if len(pairs) == self.n // 2 and rematches == 0:
+                    break
+        return [self._assign_colors(a, b, rnd) for a, b in best], None
+
     def _pair_rec(self, order: list, met: dict, limit: int) -> Optional[list]:
         if not order:
             return []
@@ -460,7 +526,7 @@ class Tournament:
         done = len(self.games)
         rnd = (self.current[0] if self.current else
                max((e["round"] for e in self.events), default=-1))
-        fmt_name = "Round robin" if self.fmt == "rr" else "Swiss"
+        fmt_name = FORMAT_NAMES[self.fmt]
         results = []
         elo_ch = self.elo_changes()
         for e in reversed(self.events):

@@ -12,8 +12,8 @@ from .game import Game, print_summary
 from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
-from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_time_settings, write_json_atomic
-from .tournament import Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
+from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
+from .tournament import FORMAT_NAMES, Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
 def run_gui(args):
@@ -400,7 +400,32 @@ def run_gui(args):
         else:
             tourney = Tournament([e.name for e in engines], cfg["format"], cfg["count"])
             tourney.elo = check_elo_config(cfg.get("elo"))
-        fmt_name = "Round robin" if tourney.fmt == "rr" else "Swiss"
+        fmt_name = FORMAT_NAMES[tourney.fmt]
+
+        def result_text(final_snap: dict) -> str:
+            """Who won; for an Elo estimate, the highest estimated engine."""
+            rows = final_snap["rows"]
+            if tourney.fmt == "elo":
+                est = [r for r in rows if r["games"] and not r["elo_fixed"]]
+                return (f"highest estimate: {est[0]['name']} ({est[0]['elo']})"
+                        if est else "no games played")
+            return "winner: " + ", ".join(r["name"] for r in rows if r["rank"] == 1)
+
+        def update_engine_elos():
+            """Elo estimate: write each estimated engine's Elo to its engine
+            info, so it is its known Elo from now on (fixed engines keep theirs)."""
+            if tourney.fmt != "elo":
+                return
+            with lock:
+                ratings = tourney.elo_history()[-1]
+                fixed = tourney.elo_fixed()
+                played = {i for g in tourney.games for i in (g["white"], g["black"])}
+            for i in played:
+                if not fixed[i]:
+                    try:
+                        save_engine_info(engines[i].path, {"elo": int(round(ratings[i]))})
+                    except OSError as e:
+                        print(f"  Could not save the Elo of {engines[i].name}: {e}")
 
         tour["auto_pause"] = auto_pause
         lock = threading.RLock()   # guards tourney against edits from the GUI
@@ -455,8 +480,7 @@ def run_gui(args):
             screen until the user ends the tournament (✓) or extends it with
             more rounds (♛ Tournament). True if it was extended."""
             final_snap = snap("finished")
-            winners = [r["name"] for r in final_snap["rows"] if r["rank"] == 1]
-            msg = f"{t_name} finished — winner: {', '.join(winners)}"
+            msg = f"{t_name} finished — {result_text(final_snap)}"
             print(f"\n{msg}")
             for r in final_snap["rows"]:
                 print(f"  {r['rank']:>2}. {r['name']:<24} {r['points']:>5g} pts"
@@ -549,6 +573,7 @@ def run_gui(args):
                 with lock:
                     tourney.record(rnd, wi, bi, result, game.reason)
                 autosave()
+                update_engine_elos()
                 gui.update(tournament=snap())
                 # Short pause so the final position and result can be seen
                 if stop.wait(timeout=2.5):
@@ -559,8 +584,7 @@ def run_gui(args):
             eng.quit()
         final_snap = snap("finished" if finished else "stopped")
         if finished:
-            winners = [r["name"] for r in final_snap["rows"] if r["rank"] == 1]
-            msg = f"{t_name} finished — winner: {', '.join(winners)}"
+            msg = f"{t_name} finished — {result_text(final_snap)}"
         else:
             msg = f"{t_name} stopped"
         msg += f" — saved in {os.path.basename(autosave_path)}"

@@ -4,7 +4,7 @@ import os
 import threading
 from ..profiles import (check_profile_name, delete_profile, load_profile, profile_elo,
                         profile_path, save_profile)
-from ..settings import load_engine_info, save_engine_info
+from ..settings import engine_elo_fixed, load_engine_info, save_engine_info
 
 # Options the profile editor shows as "Limit strength to Elo"
 _STRENGTH = ("UCI_LimitStrength", "UCI_Elo")
@@ -86,6 +86,14 @@ class EngineInfoMixin:
                            if derived_elo is not None else "empty = unknown"),
                  font=self._font(9), fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
         r += 1
+        fixed_var = tk.BooleanVar(value=engine_elo_fixed(path))
+        tk.Checkbutton(win, text="Fixed: a reference, not estimated or updated\n"
+                                 "by Elo estimate tournaments",
+                       variable=fixed_var, font=self._font(9), fg=FG, bg=BG,
+                       selectcolor="#2e2e2e", activebackground=BG,
+                       activeforeground="white", cursor="hand2", justify="left"
+                       ).grid(row=r, column=1, sticky="w")
+        r += 1
 
         msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG)
         msg.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -108,7 +116,10 @@ class EngineInfoMixin:
             author = author_e.get().strip()
             if author == info["uci_author"]:
                 author = ""   # keep following what the engine reports
-            save_engine_info(path, {"author": author, "elo": elo})
+            fixed = fixed_var.get()
+            default_fixed = derived_elo is not None
+            save_engine_info(path, {"author": author, "elo": elo,
+                                    "elo_fixed": None if fixed == default_fixed else fixed})
             saved[0] = True
             win.destroy()
 

@@ -284,7 +284,7 @@ class TournamentPanelMixin:
         self._fit_table_height(len(rows) + 1)
         if elo:
             self._t_elo_note.config(
-                text="* known Elo, kept fixed" if any(elo["fixed"]) else
+                text="* fixed Elo (a reference, not estimated)" if any(elo["fixed"]) else
                 f"start {elo['initial']:g}, max change {elo['k']:g}/game")
             self._t_elo_data = elo
             self._draw_graph()

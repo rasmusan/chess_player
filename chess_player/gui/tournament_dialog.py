@@ -4,9 +4,12 @@ import datetime
 import os
 from typing import Optional
 from ..formatting import fmt_duration, parse_duration
-from ..settings import default_time_control, engine_candidates, engine_elo, load_tournament_settings, save_tournament_settings
-from ..tournament import ELO_DEFAULTS, TOURNAMENTS_DIR, load_tournament_file
+from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, load_tournament_settings, save_tournament_settings
+from ..tournament import ELO_DEFAULTS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
 
+# Saved setting holding each format's rounds / matches per engine
+COUNT_KEYS     = {"rr": "rr_rounds", "swiss": "swiss_matches", "elo": "elo_matches"}
+COUNT_DEFAULTS = {"rr": 1, "swiss": 5, "elo": 10}
 
 
 class TournamentDialogMixin:
@@ -19,8 +22,8 @@ class TournamentDialogMixin:
         # While a tournament runs (paused, or finished and waiting for ✓) the
         # dialog shows its setup. Before its first game it can be set up anew
         # (Apply restarts it); after that only the number of rounds / matches
-        # (also to extend a finished one), pausing and the Elo estimate
-        # (recomputed from all games) can be changed.
+        # (also to extend a finished one), pausing, engine loading and the
+        # Elo estimate settings (recomputed from all games) can be changed.
         restart = None   # info on the running tournament
         locked = False
         if self._tournament_running:
@@ -40,16 +43,14 @@ class TournamentDialogMixin:
                      disabledbackground="#222222", disabledforeground="#777777")
         saved = load_tournament_settings()
         if restart:   # show the setup of the paused tournament
-            cnt_key = "rr_rounds" if restart["format"] == "rr" else "swiss_matches"
             saved = {**saved, "engines": restart["engines"], "format": restart["format"],
-                     cnt_key: restart["count"], "time": restart["time"],
+                     COUNT_KEYS[restart["format"]]: restart["count"], "time": restart["time"],
                      "inc": restart["inc"], "auto_pause": restart["auto_pause"],
                      "load_two": restart["load_two"]}
             e = restart.get("elo")
-            saved["elo_enabled"] = bool(e)
             if e:
                 saved.update(elo_k=e["k"], elo_initial=e["initial"],
-                             elo_fixed=e["fixed_known"])
+                             elo_max_diff=e.get("max_diff", 0))
         tc = self._settings_get_cb() if self._settings_get_cb else default_time_control()
 
         items = [(disp, path) for disp, path, _ in engine_candidates()]
@@ -64,7 +65,9 @@ class TournamentDialogMixin:
         def _label(k):
             disp, path = items[k]
             elo = engine_elo(path)
-            return f"  {disp}" + (f"   ({elo})" if elo is not None else "")
+            if elo is None:
+                return f"  {disp}"
+            return f"  {disp}   ({elo}{', fixed' if engine_elo_fixed(path) else ''})"
 
         win = tk.Toplevel(self.root)
         win.title("Tournament")
@@ -74,14 +77,22 @@ class TournamentDialogMixin:
 
         tk.Label(win, text="Tournament", font=self._font(12, "bold"), fg="white",
                  bg=BG).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
-        tk.Label(win, text="Engines (click to select, 2 or more):", font=self._font(9),
-                 fg=DIM, bg=BG).grid(row=1, column=0, columnspan=4, sticky="w")
+        # Two columns: the engines on the left (as tall as the settings), all
+        # settings on the right
+        left = tk.Frame(win, bg=BG)
+        left.grid(row=1, column=0, columnspan=2, sticky="nswe", padx=(0, 18))
+        left.rowconfigure(1, weight=1)
+        right = tk.Frame(win, bg=BG)
+        right.grid(row=1, column=2, columnspan=2, sticky="nw")
 
-        lf = tk.Frame(win, bg=BG)
-        lf.grid(row=2, column=0, columnspan=4, sticky="we", pady=(2, 4))
+        tk.Label(left, text="Engines (click to select, 2 or more):", font=self._font(9),
+                 fg=DIM, bg=BG).grid(row=0, column=0, sticky="w")
+
+        lf = tk.Frame(left, bg=BG)
+        lf.grid(row=1, column=0, sticky="nswe", pady=(2, 4))
         vsb = tk.Scrollbar(lf)
         vsb.pack(side="right", fill="y")
-        lb = tk.Listbox(lf, font=self._font(10), bg="#111111", fg=FG, height=8, width=44,
+        lb = tk.Listbox(lf, font=self._font(10), bg="#111111", fg=FG, height=16, width=44,
                         selectmode="multiple", exportselection=False,
                         selectbackground="#3a5a00", selectforeground="white",
                         relief="flat", activestyle="none", yscrollcommand=vsb.set)
@@ -122,8 +133,8 @@ class TournamentDialogMixin:
         SB = dict(font=self._font(9), bg="#3a3a3a", fg="#aaaaaa", relief="flat",
                   padx=10, pady=2, activebackground="#555555",
                   activeforeground="white", cursor="hand2")
-        ef = tk.Frame(win, bg=BG)
-        ef.grid(row=3, column=0, columnspan=4, sticky="w")
+        ef = tk.Frame(left, bg=BG)
+        ef.grid(row=2, column=0, sticky="w")
         tk.Button(ef, text="Add engine…", command=_browse, **SB).pack(side="left")
         tk.Button(ef, text="Add all", command=lambda: _select_all(True), **SB
                   ).pack(side="left", padx=(8, 0))
@@ -166,53 +177,9 @@ class TournamentDialogMixin:
         info_btn.pack(side="left", padx=(8, 0))
         lb.bind("<Button-3>", lambda e: _info(lb.nearest(e.y)))
 
-        # Format + count
-        fmt_var = tk.StringVar(value=saved.get("format", "rr")
-                               if saved.get("format") in ("rr", "swiss") else "rr")
-        counts = {"rr": int(saved.get("rr_rounds", 1) or 1),
-                  "swiss": int(saved.get("swiss_matches", 5) or 5)}
-        count_var = tk.StringVar(value=str(counts[fmt_var.get()]))
-        cur_fmt = [fmt_var.get()]
-
-        ff = tk.Frame(win, bg=BG)
-        ff.grid(row=4, column=0, columnspan=4, sticky="w", pady=(10, 0))
-        tk.Label(ff, text="Format:", font=self._font(10), fg=FG, bg=BG, width=20,
-                 anchor="w").pack(side="left")
-        RB = dict(variable=fmt_var, font=self._font(10), fg=FG, bg=BG,
-                  selectcolor="#2e2e2e", activebackground=BG, activeforeground="white",
-                  cursor="hand2")
-
-        cf = tk.Frame(win, bg=BG)
-        cf.grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        count_lbl = tk.Label(cf, text="", font=self._font(10), fg=FG, bg=BG,
-                             width=20, anchor="w")
-        count_lbl.pack(side="left")
-        min_count = restart["min_count"] if locked else 1
-        count_sb = tk.Spinbox(cf, from_=min_count, to=999, textvariable=count_var, width=5,
-                   font=self._font(10), bg="#2e2e2e", fg="white", relief="flat",
-                   buttonbackground="#3a3a3a", insertbackground="white",
-                   justify="right")
-        count_sb.pack(side="left")
-        games_lbl = tk.Label(cf, text="", font=self._font(9), fg=DIM, bg=BG)
-        games_lbl.pack(side="left", padx=(10, 0))
-
-        def _on_fmt():
-            try:
-                counts[cur_fmt[0]] = max(1, int(count_var.get()))
-            except ValueError:
-                pass
-            cur_fmt[0] = fmt_var.get()
-            count_var.set(str(counts[cur_fmt[0]]))
-            _update()
-
-        tk.Radiobutton(ff, text="Round robin", value="rr", command=_on_fmt, **RB
-                       ).pack(side="left")
-        tk.Radiobutton(ff, text="Swiss", value="swiss", command=_on_fmt, **RB
-                       ).pack(side="left", padx=(10, 0))
-
-        # Time control (same for all engines)
-        tf = tk.Frame(win, bg=BG)
-        tf.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        # Time control (same for all engines) and options for all formats
+        tf = tk.Frame(right, bg=BG)
+        tf.grid(row=0, column=0, sticky="w", pady=(18, 0))
         tk.Label(tf, text="Time / increment:", font=self._font(10), fg=FG, bg=BG,
                  width=20, anchor="w").pack(side="left")
         time_e = tk.Entry(tf, **ENTRY)
@@ -226,61 +193,114 @@ class TournamentDialogMixin:
         CB = dict(font=self._font(10), fg=FG, bg=BG, selectcolor="#2e2e2e",
                   activebackground=BG, activeforeground="white", cursor="hand2")
         auto_var = tk.BooleanVar(value=bool(saved.get("auto_pause", False)))
-        auto_cb = tk.Checkbutton(win, text="Pause before each match", variable=auto_var, **CB)
-        auto_cb.grid(row=7, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        auto_cb = tk.Checkbutton(right, text="Pause before each match", variable=auto_var, **CB)
+        auto_cb.grid(row=1, column=0, sticky="w", pady=(6, 0))
         load_two_var = tk.BooleanVar(value=bool(saved.get("load_two", False)))
-        load_two_cb = tk.Checkbutton(win, text="Load only two engines at a time (saves memory)",
+        load_two_cb = tk.Checkbutton(right, text="Load only two engines at a time (saves memory)",
                                      variable=load_two_var, **CB)
-        load_two_cb.grid(row=8, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        load_two_cb.grid(row=2, column=0, sticky="w", pady=(2, 0))
 
-        # Elo estimate
-        elo_var = tk.BooleanVar(value=bool(saved.get("elo_enabled", False)))
-        elo_frame = tk.Frame(win, bg=BG)
-        elo_frame.grid(row=9, column=0, columnspan=4, sticky="w", pady=(2, 0))
-        elo_cb = tk.Checkbutton(elo_frame, text="Estimate Elo", variable=elo_var, **CB)
-        elo_cb.pack(anchor="w")
-        eo = tk.Frame(elo_frame, bg=BG)
-        eo.pack(anchor="w", padx=(24, 0))
-        eo1 = tk.Frame(eo, bg=BG)
-        eo1.pack(anchor="w")
+        # Format: one tab per format (● marks the chosen one); the box below
+        # the tabs holds the chosen format's settings
+        fmt_var = tk.StringVar(value=saved.get("format", "rr")
+                               if saved.get("format") in COUNT_KEYS else "rr")
+        counts = {f: int(saved.get(key, COUNT_DEFAULTS[f]) or COUNT_DEFAULTS[f])
+                  for f, key in COUNT_KEYS.items()}
+        count_var = tk.StringVar(value=str(counts[fmt_var.get()]))
+        cur_fmt = [fmt_var.get()]
+        PANEL, EDGE = "#262626", "#4a4a4a"
+
+        tk.Label(right, text="Format:", font=self._font(10), fg=FG, bg=BG, anchor="w"
+                 ).grid(row=3, column=0, sticky="w", pady=(12, 2))
+        tabbar = tk.Frame(right, bg=BG)
+        tabbar.grid(row=4, column=0, sticky="w")
+        body = tk.Frame(right, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
+                        padx=12, pady=10)
+        body.grid(row=5, column=0, sticky="we")
+
+        cf = tk.Frame(body, bg=PANEL)
+        cf.pack(anchor="w")
+        count_lbl = tk.Label(cf, text="", font=self._font(10), fg=FG, bg=PANEL,
+                             width=20, anchor="w")
+        count_lbl.pack(side="left")
+        min_count = restart["min_count"] if locked else 1
+        count_sb = tk.Spinbox(cf, from_=min_count, to=999, textvariable=count_var, width=5,
+                   font=self._font(10), bg="#2e2e2e", fg="white", relief="flat",
+                   buttonbackground="#3a3a3a", insertbackground="white",
+                   justify="right")
+        count_sb.pack(side="left")
+        games_lbl = tk.Label(cf, text="", font=self._font(9), fg=DIM, bg=PANEL)
+        games_lbl.pack(side="left", padx=(10, 0))
+
+        # Elo estimate settings (Elo estimate format only)
         SMALL = {**ENTRY, "width": 6}
-        init_lbl = tk.Label(eo1, text="Start Elo (unknown):", font=self._font(10),
-                            fg=FG, bg=BG)
-        init_lbl.pack(side="left")
-        init_e = tk.Entry(eo1, **SMALL)
-        init_e.insert(0, f"{float(saved.get('elo_initial', ELO_DEFAULTS['initial'])):g}")
-        init_e.pack(side="left", padx=(6, 14))
-        k_lbl = tk.Label(eo1, text="Max change per game:", font=self._font(10),
-                         fg=FG, bg=BG)
-        k_lbl.pack(side="left")
-        k_e = tk.Entry(eo1, **SMALL)
-        k_e.insert(0, f"{float(saved.get('elo_k', ELO_DEFAULTS['k'])):g}")
-        k_e.pack(side="left", padx=(6, 0))
-        fixed_var = tk.BooleanVar(value=bool(saved.get("elo_fixed",
-                                                       ELO_DEFAULTS["fixed_known"])))
-        fixed_cb = tk.Checkbutton(eo, text="Keep known Elo fixed (marked * in the table)",
-                                  variable=fixed_var, **CB)
-        fixed_cb.pack(anchor="w")
-        elo_note = tk.Label(eo, text="Equal engines trade half the max change per decisive "
-                                     "game.\nSet an engine's known Elo with Info… "
-                                     "(or right-click it).",
-                            font=self._font(9), fg=DIM, bg=BG, justify="left")
-        elo_note.pack(anchor="w")
-        elo_widgets = [elo_frame, elo_cb, eo, eo1, init_lbl, init_e, k_lbl, k_e,
-                       fixed_cb, elo_note]
+        LBL = dict(font=self._font(10), fg=FG, bg=PANEL)
+        elo_box = tk.Frame(body, bg=PANEL)
 
-        def _elo_state(*_):
-            st = "normal" if elo_var.get() else "disabled"
-            for w in (init_lbl, init_e, k_lbl, k_e, fixed_cb, elo_note):
-                w.config(state=st)
+        def _elo_row(label: str, value: float):
+            """One setting per line: label, entry. Returns (label, entry, row)."""
+            row = tk.Frame(elo_box, bg=PANEL)
+            row.pack(anchor="w", pady=(6, 0))
+            lbl = tk.Label(row, text=label, width=20, anchor="w", **LBL)
+            lbl.pack(side="left")
+            e = tk.Entry(row, **SMALL)
+            e.insert(0, f"{float(value):g}")
+            e.pack(side="left")
+            return lbl, e, row
 
-        elo_var.trace_add("write", _elo_state)
-        _elo_state()
+        init_lbl, init_e, _ = _elo_row(
+            "Start Elo (unknown):", saved.get("elo_initial", ELO_DEFAULTS["initial"]))
+        k_lbl, k_e, _ = _elo_row(
+            "Max change per game:", saved.get("elo_k", ELO_DEFAULTS["k"]))
+        diff_lbl, diff_e, eo3 = _elo_row(
+            "Max Elo diff:", saved.get("elo_max_diff", ELO_DEFAULTS["max_diff"]))
+        diff_note = tk.Label(eo3, text="0 = no limit", font=self._font(9), fg=DIM, bg=PANEL)
+        diff_note.pack(side="left", padx=(10, 0))
+        diff_e.bind("<KeyRelease>", lambda e: _update())
+        elo_widgets = [init_lbl, init_e, k_lbl, k_e, diff_lbl, diff_e, diff_note]
+
+        tabs = {}
+
+        def _show_fmt():
+            fmt = fmt_var.get()
+            for f, tab in tabs.items():
+                on = f == fmt
+                tab.config(text=("● " if on else "○ ") + FORMAT_NAMES[f],
+                           bg=PANEL if on else BG, fg="white" if on else DIM,
+                           font=self._font(10, "bold" if on else "normal"),
+                           highlightbackground=EDGE if on else "#333333")
+            if fmt == "elo":
+                elo_box.pack(anchor="w")
+            else:
+                elo_box.pack_forget()
+
+        def _on_fmt(f):
+            if locked or f == fmt_var.get():
+                return
+            try:
+                counts[cur_fmt[0]] = max(1, int(count_var.get()))
+            except ValueError:
+                pass
+            fmt_var.set(f)
+            cur_fmt[0] = f
+            count_var.set(str(counts[f]))
+            _show_fmt()
+            _update()
+
+        for f in COUNT_KEYS:
+            tab = tk.Label(tabbar, text="", padx=12, pady=4, highlightthickness=1,
+                           cursor="" if locked else "hand2")
+            tab.pack(side="left", padx=(0, 2))
+            tab.bind("<Button-1>", lambda e, f=f: _on_fmt(f))
+            tabs[f] = tab
+        _show_fmt()
 
         def _elo_cfg(names: list, paths: list):
-            """(Elo config or None, error message or None)."""
-            if not elo_var.get():
-                return None, None
+            """(Elo config or None, error message or None). A running
+            tournament keeps its engines' start Elos and fixed flags (their
+            current Elo may be the estimate written back since)."""
+            if fmt_var.get() != "elo":
+                return (restart or {}).get("elo") if locked else None, None
             try:
                 init = float(init_e.get().strip())
                 if not 0 <= init <= 5000:
@@ -293,12 +313,23 @@ class TournamentDialogMixin:
                     raise ValueError
             except ValueError:
                 return None, f"Invalid max change: {k_e.get()!r}"
-            return {"k": k, "initial": init, "fixed_known": fixed_var.get(),
-                    "known": {n: engine_elo(p) for n, p in zip(names, paths)}}, None
+            try:
+                md = float(diff_e.get().strip() or 0)
+                if not 0 <= md < 10000:
+                    raise ValueError
+            except ValueError:
+                return None, f"Invalid max Elo diff: {diff_e.get()!r}"
+            cfg = {"k": k, "initial": init, "max_diff": md}
+            if locked and restart.get("elo"):
+                cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"])
+            else:
+                cfg.update(known={n: engine_elo(p) for n, p in zip(names, paths)},
+                           fixed={n: engine_elo_fixed(p) for n, p in zip(names, paths)})
+            return cfg, None
 
         def _save_elo_settings(d: dict) -> dict:
-            out = {**d, "elo_enabled": elo_var.get(), "elo_fixed": fixed_var.get()}
-            for key, e in (("elo_initial", init_e), ("elo_k", k_e)):
+            out = dict(d)
+            for key, e in (("elo_initial", init_e), ("elo_k", k_e), ("elo_max_diff", diff_e)):
                 try:
                     out[key] = float(e.get())
                 except ValueError:
@@ -327,7 +358,9 @@ class TournamentDialogMixin:
             if locked and c != restart["count"]:
                 diff = total - _total(restart["count"])
                 note += f" ({diff:+d})"
-            games_lbl.config(text=f"= {total} game{'s' if total != 1 else ''}{note}")
+            limited = fmt == "elo" and diff_e.get().strip() not in ("", "0")
+            games_lbl.config(text=f"= {'at most ' if limited else ''}{total} "
+                                  f"game{'s' if total != 1 else ''}{note}")
 
         lb.bind("<<ListboxSelect>>", _update)
         count_var.trace_add("write", _update)
@@ -350,9 +383,8 @@ class TournamentDialogMixin:
             # Read everything before the dialog (and its widgets) is destroyed
             ch = {"count": count, "auto_pause": auto_var.get(),
                   "load_two": load_two_var.get(), "elo": elo}
-            key = "rr_rounds" if restart["format"] == "rr" else "swiss_matches"
             defaults = _save_elo_settings(
-                {**load_tournament_settings(), key: count,
+                {**load_tournament_settings(), COUNT_KEYS[restart["format"]]: count,
                  "auto_pause": ch["auto_pause"], "load_two": ch["load_two"]})
             win.destroy()
             if self._tournament_edit_cb and self._tournament_running:
@@ -402,7 +434,7 @@ class TournamentDialogMixin:
             counts[fmt] = count
             save_tournament_settings(_save_elo_settings({
                 "engines": sel, "format": fmt,
-                "rr_rounds": counts["rr"], "swiss_matches": counts["swiss"],
+                **{COUNT_KEYS[f]: c for f, c in counts.items()},
                 "time": t, "inc": inc, "auto_pause": auto_var.get(),
                 "load_two": load_two_var.get(),
             }))
@@ -414,8 +446,7 @@ class TournamentDialogMixin:
                 cfg["name"], cfg["autosave"] = restart["name"], restart["autosave"]
             else:
                 stamp = datetime.datetime.now().strftime("%Y-%m-%d %H.%M")
-                kind = "Round robin" if fmt == "rr" else "Swiss"
-                name = self._ask_tournament_name(win, f"{kind} {stamp}")
+                name = self._ask_tournament_name(win, f"{FORMAT_NAMES[fmt]} {stamp}")
                 if not name:
                     return   # back to the setup
                 cfg["name"] = name
@@ -447,14 +478,13 @@ class TournamentDialogMixin:
             def _lock(w):
                 for ch in w.winfo_children():
                     if ch not in (count_sb, auto_cb, load_two_cb, count_lbl, games_lbl, msg,
-                                  info_btn, *elo_widgets):
+                                  info_btn, *elo_widgets, *tabs.values()):
                         try:
                             ch.config(state="disabled", cursor="")
                         except tk.TclError:
                             pass
                     _lock(ch)
             _lock(win)
-            _elo_state()
             lb.config(selectbackground="#2a3a10")
 
         tk.Button(win, text="Continue from file…", font=self._font(9), bg="#3a3a3a",
