@@ -221,38 +221,25 @@ class GraphMixin:
     # ── Elo graph (tournament with Elo estimate) ──
 
     def _plot_elo(self, top: float, height: float):
-        """Elo after each round (x) per engine, as a card like the others,
-        with a legend (highest current Elo first) at its bottom."""
+        """Elo after each round (x) per engine, as a card like the others.
+        No legend: hovering shows each engine's line style (_elo_hover)."""
         c, e = self._gcv, self._t_elo_data
         k = self._scale
         W = self._gw_now
         INSET = 6
-        f, fl = self._font(9), self._font(8)
-        lh, llh = f.metrics("linespace"), fl.metrics("linespace")
+        f = self._font(9)
+        lh = f.metrics("linespace")
         names, hist = e["names"], e["history"]
         c.create_rectangle(INSET, top, W - INSET, top + height,
                            fill=self.GCARD, outline="#3a3a3a")
         c.create_text(INSET + 8, top + 12 * k, text="Elo estimate (per round)",
                       fill="#bbbbbb", font=self._font(9, "bold"), anchor="w")
 
-        # Legend layout: entries flow left to right
-        SW = round(16 * k)   # swatch length
-        legend, x, y = [], INSET + 8, 0
-        for i in sorted(range(len(names)), key=lambda i: (-hist[-1][i], i)):
-            name = names[i]
-            label = name[:16] + ("…" if len(name) > 16 else "") + ("*" if e["fixed"][i] else "")
-            w = SW + 4 + fl.measure(label) + 12
-            if x + w > W - INSET - 4 and x > INSET + 8:
-                x, y = INSET + 8, y + llh + 2
-            legend.append((i, label, x, y))
-            x += w
-        leg_h = y + llh + 8
-
         ML, MR, MT = round(50 * k), 16, round(26 * k)
         MB = lh + 6   # x labels
         pw = max(10, W - ML - MR)
         y0 = top + MT
-        ph = max(10.0, height - MT - MB - leg_h)
+        ph = max(10.0, height - MT - MB - 6)
         vals = [v for row in hist for v in row]
         lo, hi = min(vals), max(vals)
         if hi - lo < 50:
@@ -293,14 +280,6 @@ class GraphMixin:
                 c.create_oval(pts[0] - 4, pts[1] - 4, pts[0] + 4, pts[1] + 4,
                               fill=color, outline="")
 
-        # Legend (text in the text color; the swatch carries the identity)
-        ly0 = y0 + ph + MB
-        for i, label, x, y in legend:
-            color, dash = self._elo_color(i)
-            yy = ly0 + y + llh / 2
-            c.create_line(x, yy, x + SW, yy, fill=color, width=2, dash=dash)
-            c.create_text(x + SW + 4, yy, text=label, fill="#bbbbbb", font=fl, anchor="w")
-
     def _elo_hover(self, event):
         """Crosshair at the nearest round of the Elo graph, with all ratings
         in a tooltip."""
@@ -323,13 +302,39 @@ class GraphMixin:
             c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline=self.GCARD,
                           width=2, tags="hover")
         order = sorted(range(len(e["names"])), key=lambda i: -e["history"][r][i])
-        w = max(len(n) for n in e["names"])
-        lines = ["Start" if r == 0 else f"After round {r}"]
-        lines += [f"{e['names'][i]:<{w}}  {e['history'][r][i]:>5.0f}"
-                  + ("*" if e["fixed"][i] else "") for i in order]
-        text = "\n".join(lines)
-        if getattr(self, "_tip", None) is not None and getattr(self, "_tip_text", None) == text:
+        title = "Start" if r == 0 else f"After round {r}"
+        if getattr(self, "_tip", None) is not None and getattr(self, "_tip_text", None) == title:
             self._move_tip(event)
             return
-        self._show_tip(event, text)
-        self._tip_text = text
+        rows = [(*self._elo_color(i), e["names"][i],
+                 f"{e['history'][r][i]:.0f}" + ("*" if e["fixed"][i] else ""))
+                for i in order]
+        self._show_elo_tip(event, title, rows)
+        self._tip_text = title
+
+    def _show_elo_tip(self, event, title: str, rows: list):
+        """Tooltip of the Elo graph, which has no legend: per engine (color,
+        dash, name, rating), with a sample of its line in front."""
+        self._hide_tip()
+        tk, k = self._tk, self._scale
+        f, fb = self._font(9), self._font(9, "bold")
+        lh = f.metrics("linespace") + 2
+        SW, PAD = round(22 * k), 6
+        name_w = max(f.measure(n) for _, _, n, _ in rows)
+        val_w = max(f.measure(v) for *_, v in rows)
+        W = max(PAD + SW + 6 + name_w + 14 + val_w + PAD, fb.measure(title) + 2 * PAD)
+        H = PAD + lh * (len(rows) + 1) + PAD - 2
+        tip = tk.Toplevel(self.root)
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        cv = tk.Canvas(tip, width=W, height=H, bg="#333333", highlightthickness=1,
+                       highlightbackground="#777777")
+        cv.pack()
+        cv.create_text(PAD, PAD, text=title, font=fb, fill="#eeeeee", anchor="nw")
+        for j, (color, dash, name, val) in enumerate(rows):
+            y = PAD + lh * (j + 1) + lh / 2
+            cv.create_line(PAD, y, PAD + SW, y, fill=color, width=2, dash=dash)
+            cv.create_text(PAD + SW + 6, y, text=name, font=f, fill="#eeeeee", anchor="w")
+            cv.create_text(W - PAD, y, text=val, font=f, fill="#eeeeee", anchor="e")
+        self._tip = tip
+        self._move_tip(event)

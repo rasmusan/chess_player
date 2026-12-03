@@ -93,8 +93,6 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._tournament_info_cb = self._tournament_edit_cb = None
         self._tournament_restart_cb = None
         self._last_tournament_snap: Optional[dict] = None
-        # State of the last finished tournament, which can be extended
-        self._finished_tournament: Optional[dict] = None
         # Graph panel: which metrics to show, and the last data drawn
         sel = [m for m in load_gui_settings().get("graph_metrics", ["eval"])
                if m in GRAPH_METRICS + ("elo",)]
@@ -267,22 +265,57 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
                 self._swap_cb()
 
     def _confirm_end_tournament(self):
-        """✓ / ■ / Stop in the Tournament dialog: end the tournament after
-        asking whether to save it to a file (Save… / Don't save / Cancel)."""
+        """■ / Stop in the Tournament dialog: end the tournament after asking.
+        It is saved after every game, so there is nothing to save here."""
         if not self._tournament_running:
             return
         if self._resume_event.is_set():
             self._resume_event.clear()
             self._play_btn.config(text="▶", fg="#88ff44")
             self._update_tourn_btn()
-        stop = self._tournament_stop_cb or (lambda save: None)
+        stop = self._tournament_stop_cb or (lambda: None)
         if self._tournament_done:
-            text = "The tournament is finished.\nSave it to a file?"
+            stop()
+            return
+        text = ("Stop the tournament?\nIt is saved — continue it later with\n"
+                "♛ Tournament → Continue from file…")
+        self._open_stop_confirm(text, "Stop", stop, title="Stop tournament")
+
+    # ── Window title bar (tournament mode: tournament name on gold) ──
+
+    TITLE_GOLD      = "#c9a227"
+    TITLE_GOLD_TEXT = "#1a1a1a"
+
+    def set_tournament_title(self, name: Optional[str]):
+        """Show the tournament's name in a gold title bar, or (None) the normal
+        title. The colour needs Windows 11; older Windows only shows the name."""
+        if name:
+            self.root.title(f"♛ {name}")
+            self._set_caption_colors(self.TITLE_GOLD, self.TITLE_GOLD_TEXT)
         else:
-            text = "Stop the tournament?\nSave it to a file to continue it later."
-        self._open_stop_confirm(text, "Don't save", lambda: stop(False),
-                                title="End tournament",
-                                alt=("Save…", lambda: stop(True)))
+            self.root.title(f"Chess Player {__version__}")
+            self._set_caption_colors(None, None)
+
+    def _set_caption_colors(self, caption: Optional[str], text: Optional[str]):
+        """Title bar colours via DWM (None: the system default)."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+
+            def _bgr(c):   # COLORREF; 0xFFFFFFFF = DWMWA_COLOR_DEFAULT
+                if c is None:
+                    return 0xFFFFFFFF
+                return int(c[5:7], 16) << 16 | int(c[3:5], 16) << 8 | int(c[1:3], 16)
+
+            for attr, c in ((35, caption), (36, text)):   # CAPTION_COLOR, TEXT_COLOR
+                v = ctypes.c_uint32(_bgr(c))
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        except Exception:
+            pass   # not supported (e.g. Windows 10): keep the default colours
 
     def _open_stop_confirm(self, text="Stop and reset the current game?",
                            yes_text="Reset", on_yes=None, title="Stop game", alt=None):

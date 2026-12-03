@@ -445,10 +445,11 @@ class TournamentPanelMixin:
 
     # ── Tournament mode ──
 
-    def enter_tournament_mode(self, paused: bool = False):
+    def enter_tournament_mode(self, paused: bool = False, name: str = "Tournament"):
         """Switch buttons to tournament behaviour and start running (or wait
         for ▶ if `paused`). Main thread."""
         self._tournament_running = True
+        self.set_tournament_title(name)
         self._tournament_done = False
         self._think_start  = None
         self._game_started = True
@@ -519,8 +520,9 @@ class TournamentPanelMixin:
         self._update_tourn_btn()
 
     def exit_tournament_mode(self):
-        """Back to normal buttons. The panel stays until closed with ✕. Main thread."""
+        """Back to normal buttons and title. Main thread."""
         self._tournament_running = False
+        self.set_tournament_title(None)
         self._tournament_done = False
         self._think_start = None
         self._update_tourn_btn()

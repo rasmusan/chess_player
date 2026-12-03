@@ -13,7 +13,7 @@ from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
 from .settings import default_time_control, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_time_settings, write_json_atomic
-from .tournament import Tournament, check_elo_config, new_autosave_path, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
+from .tournament import Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
 def run_gui(args):
@@ -243,23 +243,18 @@ def run_gui(args):
         A tournament always starts paused: the first game waits for ▶."""
         if state["tournament"] is not None:
             return
-        tour = {"stop": threading.Event(), "engines": [], "thread": None, "save": False}
+        tour = {"stop": threading.Event(), "engines": [], "thread": None}
         state["tournament"] = tour
-        gui._finished_tournament = None
-        try:
-            os.remove(FINISHED_TOURNAMENT_FILE)
-        except OSError:
-            pass
         state["stop"].set()          # stop any normal game
-        gui.enter_tournament_mode(paused=True)
+        gui.enter_tournament_mode(paused=True,
+                                  name=tournament_name(cfg.get("resume") or cfg))
         t = threading.Thread(target=run_tournament, args=(cfg, tour), daemon=True)
         tour["thread"] = t
         t.start()
 
-    def stop_tournament(save: bool = False):
+    def stop_tournament():
         tour = state["tournament"]
         if tour:
-            tour["save"] = save
             tour["stop"].set()
             gui.update(status="Ending tournament…")
 
@@ -280,16 +275,30 @@ def run_gui(args):
                     "min_count": min_c, "auto_pause": tour["auto_pause"],
                     "engines": [e["path"] for e in st["engines"]],
                     "time": st["time"], "inc": st["inc"], "load_two": st["load_two"],
-                    "names": [e["name"] for e in st["engines"]], "elo": t.elo}
+                    "names": [e["name"] for e in st["engines"]], "elo": t.elo,
+                    "name": st["name"], "autosave": st["autosave"]}
 
     def edit_tournament(ch: dict):
-        """Main thread: change rounds / matches and auto-pause of the running
-        tournament ({"count", "auto_pause"})."""
+        """Main thread: change rounds / matches, auto-pause and engine loading
+        of the running tournament ({"count", "auto_pause", "load_two", "elo"})."""
         tour = state["tournament"]
         ctl = tour and tour.get("ctl")
         if not ctl:
             return
         tour["auto_pause"] = bool(ch.get("auto_pause", tour["auto_pause"]))
+        # Takes effect from the next game: engines start when a game needs
+        # them, and with load_two the others are unloaded before each game
+        load_two = bool(ch.get("load_two", tour["load_two"]))
+        if load_two and not tour["load_two"]:
+            # Unload the engines that don't play the next game now (in the
+            # background: quitting an engine can take a moment)
+            with ctl["lock"]:
+                cur = ctl["tourney"].current
+            playing = {tour["engines"][i] for i in cur[1:]} if cur else set()
+            idle = [eng for eng in tour["engines"] if eng not in playing]
+            threading.Thread(target=lambda: [eng.quit() for eng in idle],
+                             daemon=True).start()
+        tour["load_two"] = load_two
         with ctl["lock"]:
             t = ctl["tourney"]
             if "count" in ch and int(ch["count"]) != t.count:
@@ -341,10 +350,13 @@ def run_gui(args):
         load_two = bool((resume or cfg).get("load_two", False))
         tour["load_two"] = load_two
         tc_text = f"{fmt_duration(t_time)} + {t_inc:g}s"
+        t_name = tournament_name(resume or cfg)
         # Kept up to date after every game, and never removed: the tournament
         # can always be continued from it (Continue from file…), also after a
-        # crash. A resumed tournament keeps writing to its file.
-        autosave_path = (resume or {}).get("autosave") or new_autosave_path()
+        # crash. A resumed (or restarted) tournament keeps writing to its file.
+        autosave_path = ((resume or cfg).get("autosave")
+                         or (named_save_path(cfg["name"]) if cfg.get("name")
+                             else new_autosave_path()))
 
         engines, failed = [], []
         for name, path in eng_cfg:
@@ -378,9 +390,9 @@ def run_gui(args):
                 msg = f"Could not resume the tournament: {failed[0]} failed to start"
             else:
                 msg = "Tournament aborted: fewer than 2 engines started"
-            ask = (f"{msg}.\n\nSave the tournament to a file so you can continue it later?"
-                   if resume and not stop.is_set() else None)
-            gui.update(call=lambda: finish_tournament(None, msg, final_state=resume, ask=ask))
+            if resume and resume.get("autosave"):
+                msg += f" — it is saved in {os.path.basename(resume['autosave'])}"
+            gui.update(call=lambda: finish_tournament(None, msg))
             return
 
         if resume:
@@ -396,12 +408,12 @@ def run_gui(args):
         def make_state() -> dict:
             with lock:
                 return {"kind": "chess_player tournament",
-                        "version": TOURNAMENT_STATE_VERSION,
+                        "version": TOURNAMENT_STATE_VERSION, "name": t_name,
                         "saved": datetime.datetime.now().isoformat(timespec="seconds"),
                         "engines": [{"name": e.name, "path": os.path.abspath(e.path)}
                                     for e in engines],
                         "time": t_time, "inc": t_inc, "auto_pause": tour["auto_pause"],
-                        "load_two": load_two, "autosave": autosave_path,
+                        "load_two": tour["load_two"], "autosave": autosave_path,
                         "tournament": tourney.to_dict()}
 
         def autosave():
@@ -410,8 +422,6 @@ def run_gui(args):
                 write_json_atomic(CURRENT_TOURNAMENT_FILE, st)
             except OSError as e:
                 print(f"  Could not autosave tournament: {e}")
-            if not (tourney.games or resume):
-                return   # nothing to continue from yet
             try:
                 os.makedirs(os.path.dirname(autosave_path), exist_ok=True)
                 write_json_atomic(autosave_path, st)
@@ -441,12 +451,12 @@ def run_gui(args):
             return not stop.is_set()
 
         def wait_finished() -> bool:
-            """All rounds are played: keep the last game on screen and the
-            engines loaded until the user ends the tournament (✓) or extends
-            it. True if it was extended."""
+            """All rounds are played: keep the last game and the standings on
+            screen until the user ends the tournament (✓) or extends it with
+            more rounds (♛ Tournament). True if it was extended."""
             final_snap = snap("finished")
             winners = [r["name"] for r in final_snap["rows"] if r["rank"] == 1]
-            msg = f"Tournament finished — winner: {', '.join(winners)}"
+            msg = f"{t_name} finished — winner: {', '.join(winners)}"
             print(f"\n{msg}")
             for r in final_snap["rows"]:
                 print(f"  {r['rank']:>2}. {r['name']:<24} {r['points']:>5g} pts"
@@ -485,7 +495,7 @@ def run_gui(args):
                 if tourney.has_game(rnd, wi, bi):
                     continue   # played before the tournament was resumed
                 we, be = engines[wi], engines[bi]
-                if load_two:
+                if tour["load_two"]:
                     # Unload the engines that don't play this game; the
                     # game loads its two when it starts
                     for eng in engines:
@@ -550,29 +560,16 @@ def run_gui(args):
         final_snap = snap("finished" if finished else "stopped")
         if finished:
             winners = [r["name"] for r in final_snap["rows"] if r["rank"] == 1]
-            msg = f"Tournament finished — winner: {', '.join(winners)}"
+            msg = f"{t_name} finished — winner: {', '.join(winners)}"
         else:
-            msg = "Tournament stopped"
-        final = make_state()   # saved to a file if the user asked for that
-        if finished:
-            done_state = make_state()
+            msg = f"{t_name} stopped"
+        msg += f" — saved in {os.path.basename(autosave_path)}"
+        gui.update(call=lambda: finish_tournament(msg))
 
-            def _keep():   # so the dialog can offer to extend it
-                gui._finished_tournament = done_state
-                try:
-                    write_json_atomic(FINISHED_TOURNAMENT_FILE, done_state)
-                except OSError as e:
-                    print(f"  Could not save finished tournament: {e}")
-            gui.update(call=_keep)
-        gui.update(call=lambda: finish_tournament(final_snap, msg, final_state=final))
-
-    def finish_tournament(snap: Optional[dict], msg: str,
-                          final_state: Optional[dict] = None, ask: Optional[str] = None):
-        """Main thread: leave tournament mode and set up a normal game again.
-        final_state: state of an unfinished tournament, saved to a file if the
-        user asked for that (Stop and save…) or agrees to `ask`."""
+    def finish_tournament(msg: str):
+        """Main thread: leave tournament mode, close the tournament panel and
+        set up a normal game again. The tournament is already saved."""
         tour = state["tournament"]
-        save = bool(tour and tour.get("save"))
         state["tournament"] = None
         gui.exit_tournament_mode()
         if tour and tour.get("restart_cfg"):
@@ -580,10 +577,7 @@ def run_gui(args):
             remove_current_tournament()
             start_tournament(tour["restart_cfg"])
             return
-        if snap:
-            gui._render_tournament(snap)
-        else:
-            gui._close_tournament_panel()
+        gui._close_tournament_panel()
         w, b = state["white"], state["black"]
         gui.set_engines(w, b)
         gui._update_engine_name(chess.WHITE, w.name if w else "—")
@@ -592,10 +586,6 @@ def run_gui(args):
         # Apply directly (not via the queue) so the next game starts paused
         gui._apply({"play_btn_enabled": bool(w and b)})
         gui.reset_play_button()
-        if final_state is not None and (save or ask):
-            path = gui.save_tournament_file(final_state, ask=None if save else ask)
-            if path:
-                msg += f" — saved to {os.path.basename(path)}"
         # The tournament is over (finished, or stopped by the user): don't resume it
         remove_current_tournament()
         if w and b:
@@ -607,12 +597,10 @@ def run_gui(args):
 
     gui.set_tournament_callbacks(start_tournament, stop_tournament,
                                  tournament_info, edit_tournament, restart_tournament)
-    if os.path.exists(FINISHED_TOURNAMENT_FILE):
-        try:
-            gui._finished_tournament = load_tournament_file(
-                FINISHED_TOURNAMENT_FILE, check_engines=False)
-        except ValueError as e:
-            print(f"Ignoring finished tournament: {e}")
+    try:   # left by older versions, which could extend a finished tournament
+        os.remove(FINISHED_TOURNAMENT_FILE)
+    except OSError:
+        pass
 
     gui.set_settings_callbacks(lambda: state["tc"], apply_settings)
     gui.set_restart_callback(restart)

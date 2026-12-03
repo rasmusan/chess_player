@@ -30,6 +30,26 @@ def new_autosave_path() -> str:
         k += 1
     return path
 
+def named_save_path(name: str) -> str:
+    """A new file in TOURNAMENTS_DIR named after the tournament, which it
+    keeps up to date after every game (like new_autosave_path)."""
+    base = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name)
+    base = base.strip().rstrip(".") or "tournament"
+    path = os.path.join(TOURNAMENTS_DIR, f"{base}.json")
+    k = 2
+    while os.path.exists(path):
+        path = os.path.join(TOURNAMENTS_DIR, f"{base} ({k}).json")
+        k += 1
+    return path
+
+def tournament_name(st: dict) -> str:
+    """Display name of a saved tournament state (older files have none)."""
+    if st.get("name"):
+        return str(st["name"])
+    if st.get("autosave"):
+        return os.path.splitext(os.path.basename(st["autosave"]))[0]
+    return "Tournament"
+
 def check_tournament_state(d) -> dict:
     """Validate a tournament state dict (see run_tournament). Raises ValueError."""
     if not isinstance(d, dict) or d.get("kind") != "chess_player tournament":
