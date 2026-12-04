@@ -12,7 +12,7 @@ from .game import Game, print_summary
 from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
-from .settings import default_time_control, engine_elo, engine_elo_fixed, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
+from .settings import default_time_control, engine_elo, engine_elo_fixed, engine_elo_games, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
 from .tournament import FORMAT_NAMES, Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
@@ -370,6 +370,7 @@ def run_gui(args):
             if t.elo is not None:
                 t.elo["known"][name] = engine_elo(p)
                 t.elo["fixed"][name] = engine_elo_fixed(p)
+                t.elo.setdefault("games", {})[name] = engine_elo_games(p)
             save_engine_history(p)
         names = [e.name for e in gone]
         print(f"  Tournament engines changed: +{len(added)} -{len(removed)}"
@@ -474,18 +475,21 @@ def run_gui(args):
             return "winner: " + ", ".join(r["name"] for r in rows if r["rank"] == 1)
 
         def update_engine_elos():
-            """Elo estimate: write each estimated engine's Elo to its engine
-            info, so it is its known Elo from now on (fixed engines keep theirs)."""
+            """Elo estimate: write each estimated engine's Elo, and the games
+            it is now based on, to its engine info, so it is its known Elo
+            from now on (fixed engines keep theirs)."""
             if tourney.fmt != "elo":
                 return
             with lock:
                 ratings = tourney.elo_history()[-1]
                 fixed = tourney.elo_fixed()
+                n_games = tourney.elo_games()
                 played = {i for g in tourney.games for i in (g["white"], g["black"])}
             for i in played:
                 if not fixed[i]:
                     try:
-                        save_engine_info(engines[i].path, {"elo": int(round(ratings[i]))})
+                        save_engine_info(engines[i].path, {"elo": int(round(ratings[i])),
+                                                           "elo_games": n_games[i]})
                     except OSError as e:
                         print(f"  Could not save the Elo of {engines[i].name}: {e}")
 

@@ -86,9 +86,17 @@ class EngineInfoMixin:
                            if derived_elo is not None else "empty = unknown"),
                  font=self._font(9), fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
         r += 1
+        _row(r, "Based on")
+        gf = tk.Frame(win, bg=BG)
+        gf.grid(row=r, column=1, sticky="w", pady=3)
+        games_e = tk.Entry(gf, width=7, justify="right", **ENTRY)
+        games_e.insert(0, str(info["elo_games"]))
+        games_e.pack(side="left")
+        tk.Label(gf, text="games", font=self._font(10), fg=FG, bg=BG
+                 ).pack(side="left", padx=(6, 0))
+        r += 1
         fixed_var = tk.BooleanVar(value=engine_elo_fixed(path))
-        tk.Checkbutton(win, text="Fixed: a reference, not estimated or updated\n"
-                                 "by Elo estimate tournaments",
+        tk.Checkbutton(win, text="Fix Elo",
                        variable=fixed_var, font=self._font(9), fg=FG, bg=BG,
                        selectcolor="#2e2e2e", activebackground=BG,
                        activeforeground="white", cursor="hand2", justify="left"
@@ -113,12 +121,19 @@ class EngineInfoMixin:
                     msg.config(text=f"Elo must be a number from {self.ELO_MIN} to "
                                     f"{self.ELO_MAX}, or empty (unknown).")
                     return
+            try:
+                games = int(games_e.get().strip() or 0)
+                if games < 0:
+                    raise ValueError
+            except ValueError:
+                msg.config(text="Games must be a whole number, 0 or more.")
+                return
             author = author_e.get().strip()
             if author == info["uci_author"]:
                 author = ""   # keep following what the engine reports
             fixed = fixed_var.get()
             default_fixed = derived_elo is not None
-            save_engine_info(path, {"author": author, "elo": elo,
+            save_engine_info(path, {"author": author, "elo": elo, "elo_games": games,
                                     "elo_fixed": None if fixed == default_fixed else fixed})
             saved[0] = True
             win.destroy()

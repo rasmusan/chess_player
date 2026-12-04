@@ -4,7 +4,7 @@ import datetime
 import os
 from typing import Optional
 from ..formatting import fmt_duration, parse_duration
-from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, load_tournament_settings, save_tournament_settings
+from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, engine_elo_games, load_tournament_settings, save_tournament_settings
 from ..tournament import ELO_DEFAULTS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
 
 # Saved setting holding each format's rounds / matches per engine
@@ -50,8 +50,9 @@ class TournamentDialogMixin:
                      "load_two": restart["load_two"]}
             e = restart.get("elo")
             if e:
-                saved.update(elo_k=e["k"], elo_initial=e["initial"],
-                             elo_max_diff=e.get("max_diff", 0))
+                saved.update(elo_k=e["k"], elo_k_settled=e.get("k_settled", e["k"]),
+                             elo_settle_games=e.get("settle_games", 0),
+                             elo_initial=e["initial"], elo_max_diff=e.get("max_diff", 0))
         tc = self._settings_get_cb() if self._settings_get_cb else default_time_control()
 
         items = [(disp, path) for disp, path, _ in engine_candidates()]
@@ -252,14 +253,29 @@ class TournamentDialogMixin:
 
         init_lbl, init_e, _ = _elo_row(
             "Start Elo (unknown):", saved.get("elo_initial", ELO_DEFAULTS["initial"]))
-        k_lbl, k_e, _ = _elo_row(
-            "Max change per game:", saved.get("elo_k", ELO_DEFAULTS["k"]))
+        # Max change per game: from "initial" (no games yet) linearly to
+        # "settled" (after the settling games)
+        NOTE = dict(font=self._font(9), fg=DIM, bg=PANEL)
+        k_lbl, k_e, eo2 = _elo_row(
+            "Max ΔElo per game:", saved.get("elo_k", ELO_DEFAULTS["k"]))
+        k_note = tk.Label(eo2, text="initial", **NOTE)
+        k_note.pack(side="left", padx=(4, 10))
+        k2_e = tk.Entry(eo2, **SMALL)
+        k2_e.insert(0, f"{float(saved.get('elo_k_settled', ELO_DEFAULTS['k_settled'])):g}")
+        k2_e.pack(side="left")
+        k2_note = tk.Label(eo2, text="settled", **NOTE)
+        k2_note.pack(side="left", padx=(4, 0))
+        settle_lbl, settle_e, eo4 = _elo_row(
+            "Settled after:", saved.get("elo_settle_games", ELO_DEFAULTS["settle_games"]))
+        settle_note = tk.Label(eo4, text="games", **NOTE)
+        settle_note.pack(side="left", padx=(4, 0))
         diff_lbl, diff_e, eo3 = _elo_row(
-            "Max Elo diff:", saved.get("elo_max_diff", ELO_DEFAULTS["max_diff"]))
+            "Pairing: max ΔElo:", saved.get("elo_max_diff", ELO_DEFAULTS["max_diff"]))
         diff_note = tk.Label(eo3, text="0 = no limit", font=self._font(9), fg=DIM, bg=PANEL)
         diff_note.pack(side="left", padx=(10, 0))
         diff_e.bind("<KeyRelease>", lambda e: _update())
-        elo_widgets = [init_lbl, init_e, k_lbl, k_e, diff_lbl, diff_e, diff_note]
+        elo_widgets = [init_lbl, init_e, k_lbl, k_e, k_note, k2_e, k2_note,
+                       settle_lbl, settle_e, settle_note, diff_lbl, diff_e, diff_note]
 
         tabs = {}
 
@@ -309,29 +325,41 @@ class TournamentDialogMixin:
                     raise ValueError
             except ValueError:
                 return None, f"Invalid start Elo: {init_e.get()!r}"
+            ks = []
+            for e in (k_e, k2_e):
+                try:
+                    ks.append(float(e.get().strip()))
+                    if not 0 < ks[-1] <= 1000:
+                        raise ValueError
+                except ValueError:
+                    return None, f"Invalid max ΔElo: {e.get()!r}"
             try:
-                k = float(k_e.get().strip())
-                if not 0 < k <= 1000:
+                settle = int(settle_e.get().strip() or 0)
+                if not 0 <= settle <= 100000:
                     raise ValueError
             except ValueError:
-                return None, f"Invalid max change: {k_e.get()!r}"
+                return None, f"Invalid number of games to settle: {settle_e.get()!r}"
             try:
                 md = float(diff_e.get().strip() or 0)
                 if not 0 <= md < 10000:
                     raise ValueError
             except ValueError:
-                return None, f"Invalid max Elo diff: {diff_e.get()!r}"
-            cfg = {"k": k, "initial": init, "max_diff": md}
+                return None, f"Invalid pairing max ΔElo: {diff_e.get()!r}"
+            cfg = {"k": ks[0], "k_settled": ks[1], "settle_games": settle,
+                   "initial": init, "max_diff": md}
             if locked and restart.get("elo"):
-                cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"])
+                cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"],
+                           games=restart["elo"].get("games") or {})
             else:
                 cfg.update(known={n: engine_elo(p) for n, p in zip(names, paths)},
+                           games={n: engine_elo_games(p) for n, p in zip(names, paths)},
                            fixed={n: engine_elo_fixed(p) for n, p in zip(names, paths)})
             return cfg, None
 
         def _save_elo_settings(d: dict) -> dict:
             out = dict(d)
-            for key, e in (("elo_initial", init_e), ("elo_k", k_e), ("elo_max_diff", diff_e)):
+            for key, e in (("elo_initial", init_e), ("elo_k", k_e), ("elo_k_settled", k2_e),
+                           ("elo_settle_games", settle_e), ("elo_max_diff", diff_e)):
                 try:
                     out[key] = float(e.get())
                 except ValueError:
@@ -351,7 +379,7 @@ class TournamentDialogMixin:
                 games_lbl.config(text="")
                 return
             if n < 2:
-                games_lbl.config(text="select at least 2 engines")
+                games_lbl.config(text="= 0 games")
                 return
             def _total(c):
                 return c * n * (n - 1) // 2 if fmt == "rr" else c * (n // 2)

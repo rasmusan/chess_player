@@ -107,29 +107,48 @@ def _game_points(result: str) -> Tuple[float, float]:
     return {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}.get(result, (0.0, 0.0))
 
 
-ELO_DEFAULTS = {"k": 32.0, "initial": 1500.0, "max_diff": 0.0}
+ELO_DEFAULTS = {"k": 300.0, "k_settled": 40.0, "settle_games": 10,
+                "initial": 1500.0, "max_diff": 0.0}
 
 def check_elo_config(e) -> Optional[dict]:
     """Validate an Elo config (or None = Elo off). Raises ValueError.
-    {"k", "initial", "max_diff" (0 = no limit), "known": {name: Elo or None}
-    at the start, "fixed": {name: bool}}. Older files have "fixed_known"
-    (all known Elos fixed) instead of "fixed"."""
+    {"k" (max change per game for an engine with no games), "k_settled"
+    (... with `settle_games` or more games; linear in between), "initial",
+    "max_diff" (0 = no limit), "known": {name: Elo or None} at the start,
+    "games": {name: games its known Elo is based on}, "fixed": {name: bool}}.
+    Older files have one "k" (no settling) and "fixed_known" (all known Elos
+    fixed) instead of "fixed"."""
     if not e:
         return None
     try:
         k, init = float(e["k"]), float(e["initial"])
+        k_settled = float(e.get("k_settled", k))
+        settle = int(e.get("settle_games") or 0)
         max_diff = float(e.get("max_diff") or 0)
         known = {str(n): (None if v is None else float(v))
                  for n, v in (e.get("known") or {}).items()}
+        games = {str(n): max(0, int(v)) for n, v in (e.get("games") or {}).items()}
         if "fixed" in e:
             fixed = {str(n): bool(v) for n, v in (e["fixed"] or {}).items()}
         else:
             fixed = {n: bool(e.get("fixed_known")) for n in known}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid Elo settings") from None
-    if not (0 < k <= 1000) or not (-5000 < init < 10000) or not 0 <= max_diff < 10000:
+    if (not (0 < k <= 1000) or not (0 < k_settled <= 1000) or not 0 <= settle <= 100000
+            or not (-5000 < init < 10000) or not 0 <= max_diff < 10000):
         raise ValueError("invalid Elo settings")
-    return {"k": k, "initial": init, "max_diff": max_diff, "known": known, "fixed": fixed}
+    return {"k": k, "k_settled": k_settled, "settle_games": settle, "initial": init,
+            "max_diff": max_diff, "known": known, "games": games, "fixed": fixed}
+
+def elo_k(cfg: dict, games: int) -> float:
+    """Max Elo change per game for an engine whose Elo is based on `games`
+    games: cfg["k"] at 0 games, going linearly to cfg["k_settled"] at
+    cfg["settle_games"] games."""
+    k0, k1 = float(cfg["k"]), float(cfg.get("k_settled", cfg["k"]))
+    n = int(cfg.get("settle_games") or 0)
+    if n <= 0 or games >= n:
+        return k1
+    return k0 + (k1 - k0) * games / n
 
 FORMAT_NAMES = {"rr": "Round robin", "swiss": "Swiss", "elo": "Elo estimate"}
 
@@ -148,7 +167,8 @@ class Tournament:
                          (and fewer than `count`) at random, only with
                          opponents whose current Elo estimate is within
                          `elo["max_diff"]` (0 = any), preferring opponents
-                         not met yet. An engine without an opponent in range
+                         not met yet. Two engines with fixed Elo never
+                         meet. An engine without an opponent in range
                          gets no more games. Standings are by Elo.
 
     Engines can be added to and removed from round robin and Elo estimate
@@ -198,8 +218,8 @@ class Tournament:
             return sum(len(pairs) for pairs, _ in self._rr)
         if self.fmt == "swiss":
             return self.count * (self.n // 2)
-        g = self._games_per_engine()
-        return len(self.games) + (sum(max(0, self.count - x) for x in g) + 1) // 2
+        needy, g, _ = self._elo_need()
+        return len(self.games) + (sum(self.count - g[i] for i in needy) + 1) // 2
 
     def set_count(self, count: int, restructure: bool = True):
         """Change the number of rounds (rr) / matches per engine (swiss, elo)
@@ -417,12 +437,26 @@ class Tournament:
         known, fixed = e.get("known") or {}, e.get("fixed") or {}
         return [bool(fixed.get(n)) and known.get(n) is not None for n in self.names]
 
+    def elo_start_games(self) -> list:
+        """Per engine: games its start Elo is based on (0 if unknown)."""
+        e = self.elo or {}
+        known, games = e.get("known") or {}, e.get("games") or {}
+        return [int(games.get(n) or 0) if known.get(n) is not None else 0
+                for n in self.names]
+
+    def elo_games(self) -> list:
+        """Per engine: games its current Elo is based on (start + played)."""
+        g = self._games_per_engine()
+        return [s + x for s, x in zip(self.elo_start_games(), g)]
+
     def elo_history(self) -> Optional[list]:
         """Ratings per engine at the start and after each round:
         [[r_0, r_1, ...] at round 0, after round 1, ...]. None if Elo is off.
         Engines start at their known Elo, else at the initial rating. After
-        each game: change = K * (score - expected), so two equally rated
-        engines trade K/2 for a decisive game. Fixed engines don't change."""
+        each game each side changes by K * (its score - expected), with its
+        own K (see elo_k: large while its Elo is based on few games), so two
+        equally rated engines with the same K trade K/2 for a decisive game.
+        Fixed engines don't change."""
         run = self._elo_run()
         return run and run[0]
 
@@ -436,7 +470,8 @@ class Tournament:
         if not self.elo:
             return None
         changes = {}
-        k, init = float(self.elo["k"]), float(self.elo["initial"])
+        init = float(self.elo["initial"])
+        n_games = self.elo_start_games()
         known = self.elo.get("known") or {}
         r = [float(known[n]) if known.get(n) is not None else init for n in self.names]
         fixed = self.elo_fixed()
@@ -448,8 +483,11 @@ class Tournament:
                     continue
                 w, b = g["white"], g["black"]
                 s_w, _ = _game_points(g["result"])
-                d = k * (s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0)))
-                dw, db = (0.0 if fixed[w] else d), (0.0 if fixed[b] else -d)
+                d = s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0))
+                dw = 0.0 if fixed[w] else elo_k(self.elo, n_games[w]) * d
+                db = 0.0 if fixed[b] else -elo_k(self.elo, n_games[b]) * d
+                n_games[w] += 1
+                n_games[b] += 1
                 changes[id(g)] = (dw, db, r[w], r[b])
                 r[w] += dw
                 r[b] += db
@@ -617,10 +655,13 @@ class Tournament:
 
     def _elo_need(self):
         """(engines that still need games and have an opponent in range,
-        games per engine, in-range opponents per engine)."""
+        games per engine, in-range opponents per engine). Two engines with
+        fixed Elo never meet: their game would tell nothing."""
         ratings = self.elo_history()[-1]
+        fixed = self.elo_fixed()
         g = self._games_per_engine()
-        ok = {i: [j for j in range(self.n) if j != i and self.elo_in_range(i, j, ratings)]
+        ok = {i: [j for j in range(self.n) if j != i and not (fixed[i] and fixed[j])
+                  and self.elo_in_range(i, j, ratings)]
               for i in range(self.n)}
         return [i for i in range(self.n) if g[i] < self.count and ok[i]], g, ok
 

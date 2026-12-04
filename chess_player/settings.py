@@ -148,8 +148,9 @@ def _info_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 def load_engine_info(path: str) -> dict:
-    """{"author": str, "elo": int|None, "elo_fixed": bool|None (None = the
-    default, see engine_elo_fixed), "uci_name": str, "uci_author": str}"""
+    """{"author": str, "elo": int|None, "elo_games": int (games the Elo is
+    based on), "elo_fixed": bool|None (None = the default, see
+    engine_elo_fixed), "uci_name": str, "uci_author": str}"""
     d = _load_json_dict(_ENGINE_INFO_FILE).get(_info_key(path))
     d = d if isinstance(d, dict) else {}
     elo = d.get("elo")
@@ -157,8 +158,12 @@ def load_engine_info(path: str) -> dict:
         elo = None if elo is None else int(elo)
     except (TypeError, ValueError):
         elo = None
+    try:
+        elo_games = max(0, int(d.get("elo_games") or 0))
+    except (TypeError, ValueError):
+        elo_games = 0
     fixed = d.get("elo_fixed")
-    return {"author": str(d.get("author") or ""), "elo": elo,
+    return {"author": str(d.get("author") or ""), "elo": elo, "elo_games": elo_games,
             "elo_fixed": None if fixed is None else bool(fixed),
             "uci_name": str(d.get("uci_name") or ""),
             "uci_author": str(d.get("uci_author") or "")}
@@ -179,6 +184,10 @@ def engine_elo(path: str):
     its engine to, else None (unknown)."""
     elo = load_engine_info(path)["elo"]
     return elo if elo is not None else profile_elo(path)
+
+def engine_elo_games(path: str) -> int:
+    """Games the engine's known Elo is based on (0 if none recorded)."""
+    return load_engine_info(path)["elo_games"]
 
 def engine_elo_fixed(path: str) -> bool:
     """True if the engine's Elo is fixed: used as a reference in Elo estimate
