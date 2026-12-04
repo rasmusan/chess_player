@@ -138,7 +138,8 @@ def write_json_atomic(path: str, d: dict):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Engine info (author, Elo), edited in the engine Info dialog. Keyed by the
+# Engine info (Elo; name and author as the engine reports them), edited in
+# the engine Info dialog. Keyed by the
 # engine's absolute path. Elo None = unknown.
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -148,9 +149,9 @@ def _info_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 def load_engine_info(path: str) -> dict:
-    """{"author": str, "elo": int|None, "elo_games": int (games the Elo is
-    based on), "elo_fixed": bool|None (None = the default, see
-    engine_elo_fixed), "uci_name": str, "uci_author": str}"""
+    """{"elo": int|None, "elo_games": int (games the Elo is based on),
+    "elo_fixed": bool|None (None = the default, see engine_elo_fixed),
+    "uci_name": str, "uci_author": str (both as the engine reports them)}"""
     d = _load_json_dict(_ENGINE_INFO_FILE).get(_info_key(path))
     d = d if isinstance(d, dict) else {}
     elo = d.get("elo")
@@ -163,7 +164,7 @@ def load_engine_info(path: str) -> dict:
     except (TypeError, ValueError):
         elo_games = 0
     fixed = d.get("elo_fixed")
-    return {"author": str(d.get("author") or ""), "elo": elo, "elo_games": elo_games,
+    return {"elo": elo, "elo_games": elo_games,
             "elo_fixed": None if fixed is None else bool(fixed),
             "uci_name": str(d.get("uci_name") or ""),
             "uci_author": str(d.get("uci_author") or "")}
@@ -200,7 +201,7 @@ def engine_elo_fixed(path: str) -> bool:
 def engine_candidates() -> list:
     """Engines to offer in pickers: [(display_name, abs_path, source)], sorted
     alphabetically: the engines/ folder, engine profiles, and recently used
-    engines from the history (marked ↩)."""
+    engines from the history."""
     engines_dir = os.path.join(APP_DIR, "engines")
     items: list = []
     seen: set = set()
@@ -220,7 +221,7 @@ def engine_candidates() -> list:
         apath = os.path.abspath(hpath)
         if apath not in seen and os.path.isfile(apath):
             name = os.path.splitext(os.path.basename(apath))[0]
-            items.append((f"{name}  ↩", apath, "recent"))
+            items.append((name, apath, "recent"))
             seen.add(apath)
     items.sort(key=lambda it: (it[0].casefold(), it[1]))
     return items

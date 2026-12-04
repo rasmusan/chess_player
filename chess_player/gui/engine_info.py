@@ -69,10 +69,9 @@ class EngineInfoMixin:
             _value(r, os.path.abspath(path))
             r += 1
 
-        _row(r, "Author")
-        author_e = tk.Entry(win, width=32, **ENTRY)
-        author_e.insert(0, info["author"] or info["uci_author"])
-        author_e.grid(row=r, column=1, sticky="w", pady=3)
+        _row(r, "Author")   # as the engine reports it (UCI 'id author')
+        _value(r, info["uci_author"] or "(not reported)",
+               FG if info["uci_author"] else DIM)
         r += 1
 
         _row(r, "Elo")
@@ -128,12 +127,9 @@ class EngineInfoMixin:
             except ValueError:
                 msg.config(text="Games must be a whole number, 0 or more.")
                 return
-            author = author_e.get().strip()
-            if author == info["uci_author"]:
-                author = ""   # keep following what the engine reports
             fixed = fixed_var.get()
             default_fixed = derived_elo is not None
-            save_engine_info(path, {"author": author, "elo": elo, "elo_games": games,
+            save_engine_info(path, {"elo": elo, "elo_games": games,
                                     "elo_fixed": None if fixed == default_fixed else fixed})
             saved[0] = True
             win.destroy()

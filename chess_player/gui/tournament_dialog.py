@@ -90,16 +90,65 @@ class TournamentDialogMixin:
         tk.Label(left, text="Engines (click to select, 2 or more):", font=self._font(9),
                  fg=DIM, bg=BG).grid(row=0, column=0, sticky="w")
 
-        lf = tk.Frame(left, bg=BG)
+        # One border around the list and its info icons
+        lf = tk.Frame(left, bg=BG, highlightthickness=1, highlightbackground="#444444")
         lf.grid(row=1, column=0, sticky="nswe", pady=(2, 4))
         vsb = tk.Scrollbar(lf)
         vsb.pack(side="right", fill="y")
+        # Column of info icons right of the list, one per row (a Listbox can't
+        # hold widgets); redrawn when the list scrolls or changes
+        icons = tk.Canvas(lf, bg="#111111", width=round(24 * self._scale),
+                          highlightthickness=0, bd=0)
+        icons.pack(side="right", fill="y")
+
+        def _yscroll(first, last):
+            vsb.set(first, last)
+            _draw_icons()
+
         lb = tk.Listbox(lf, font=self._font(10), bg="#111111", fg=FG, height=16, width=44,
                         selectmode="multiple", exportselection=False,
                         selectbackground="#3a5a00", selectforeground="white",
-                        relief="flat", activestyle="none", yscrollcommand=vsb.set)
+                        relief="flat", activestyle="none", highlightthickness=0,
+                        yscrollcommand=_yscroll)
         lb.pack(side="left", fill="both", expand=True)
         vsb.config(command=lb.yview)
+        hover = [None]   # row whose icon the mouse is over
+
+        def _draw_icons():
+            icons.delete("all")
+            sel = set(lb.curselection())
+            w = int(icons.cget("width"))
+            for k in range(lb.size()):
+                box = lb.bbox(k)
+                if not box:
+                    continue
+                y, h = box[1], box[3]
+                if k in sel:   # continue the row's selection color
+                    icons.create_rectangle(0, y, w, y + h, outline="",
+                                           fill=lb.cget("selectbackground"))
+                cx, cy = w / 2, y + h / 2
+                col = "#ffffff" if k == hover[0] else "#808080"
+                d, gap = 1.6 * self._scale, 5 * self._scale   # "..." as three dots
+                for dx in (-gap, 0, gap):
+                    icons.create_oval(cx + dx - d, cy - d, cx + dx + d, cy + d,
+                                      fill=col, outline="")
+
+        def _icon_row(e):
+            k = lb.nearest(e.y)
+            box = lb.bbox(k) if lb.size() else None
+            return k if box and box[1] <= e.y < box[1] + box[3] else None
+
+        def _icon_hover(e):
+            k = _icon_row(e) if e.type != tk.EventType.Leave else None
+            icons.config(cursor="hand2" if k is not None else "")
+            if k != hover[0]:
+                hover[0] = k
+                _draw_icons()
+
+        icons.bind("<Motion>", _icon_hover)
+        icons.bind("<Leave>", _icon_hover)
+        icons.bind("<Button-1>", lambda e: (_icon_row(e) is not None) and _info(_icon_row(e)))
+        lb.bind("<Configure>", lambda e: _draw_icons(), add="+")
         selected = {os.path.abspath(p) for p in saved.get("engines", [])}
         for k, (disp, path) in enumerate(items):
             lb.insert("end", _label(k))
@@ -144,12 +193,8 @@ class TournamentDialogMixin:
         none_btn = tk.Button(ef, text="Remove all", command=lambda: _select_all(False), **SB)
         none_btn.pack(side="left", padx=(8, 0))
 
-        def _info(k=None):
-            """Info dialog for engine k (default: the last one clicked)."""
-            if k is None:
-                if not items:
-                    return
-                k = lb.index("active")
+        def _info(k):
+            """Info dialog for engine k (its info icon, or a right-click)."""
             if not 0 <= k < len(items):
                 return
             path = items[k][1]
@@ -172,12 +217,9 @@ class TournamentDialogMixin:
                     lb.selection_set(j)
             paths = [p for _, p in items]
             if path in paths:
-                lb.activate(paths.index(path))
                 lb.see(paths.index(path))
             _update()
 
-        info_btn = tk.Button(ef, text="Info…", command=_info, **SB)
-        info_btn.pack(side="left", padx=(8, 0))
         lb.bind("<Button-3>", lambda e: _info(lb.nearest(e.y)))
 
         # Time control (same for all engines) and options for all formats
@@ -370,6 +412,7 @@ class TournamentDialogMixin:
         msg.grid(row=11, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         def _update(*_):
+            _draw_icons()   # selection colors in the icon column
             fmt = fmt_var.get()
             count_lbl.config(text="Rounds:" if fmt == "rr" else "Matches per engine:")
             n = len(lb.curselection())
@@ -538,7 +581,7 @@ class TournamentDialogMixin:
             def _lock(w):
                 for ch in w.winfo_children():
                     if ch not in (count_sb, auto_cb, load_two_cb, count_lbl, games_lbl, msg,
-                                  info_btn, *elo_widgets, *tabs.values(),
+                                  icons, *elo_widgets, *tabs.values(),
                                   *((lb, vsb, add_btn, all_btn, none_btn)
                                     if engines_editable else ())):
                         try:
@@ -549,6 +592,7 @@ class TournamentDialogMixin:
             _lock(win)
             if not engines_editable:
                 lb.config(selectbackground="#2a3a10")
+                _draw_icons()
 
         tk.Button(win, text="Continue from file…", font=self._font(9), bg="#3a3a3a",
                   fg="#ffcc44", relief="flat", padx=10, pady=4, activebackground="#555555",

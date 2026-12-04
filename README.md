@@ -58,7 +58,7 @@ python -m chess_player
 
 Click **♛ Tournament**:
 
-- **Engines:** select 2 or more (*Add all* / *Remove all*, or *Add engine…* from disk).
+- **Engines:** select 2 or more (*Add all* / *Remove all*, or *Add engine…* from disk). The ••• right of an engine (or a right-click) opens its *Info…*.
 - **Format:** *Round robin* (number of rounds, each engine meets every other once per round) or *Swiss* (matches per engine; in each round, engines with similar scores meet, and the bottom boards play first).
 - **Time / increment** for all games, and **Pause before each match**.
 - **Estimate Elo:** adds an Elo column to the standings. Engines with a known Elo (set with *Info…*) start there; the rest start at the *Start Elo*. After each game a rating changes by at most the *Max ΔElo per game*: the *initial* value for an engine whose Elo is based on no games, going linearly to the *settled* value after the *Settled after* number of games, so new engines find their level quickly. Two equally rated engines with the same max trade half of it. When the tournament ends each estimated engine's Elo and its game count are saved to its info. *Fix Elo* anchors engines with a known Elo (marked `*`); in the Elo estimate format two fixed engines never play each other. The **Elo** button in the graph panel (next to Eval / Depth / Nodes) plots each engine's Elo per round, below the other graphs; turn those off to see it larger. Click an engine in the standings for its matches and the Elo it gained or lost in each. Elo can also be switched on or changed during a tournament; it is recomputed from all games played.
