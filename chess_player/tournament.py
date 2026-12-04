@@ -666,42 +666,55 @@ class Tournament:
         return [i for i in range(self.n) if g[i] < self.count and ok[i]], g, ok
 
     def _elo_pairings(self, rnd: int) -> Tuple[list, None]:
-        """The engines furthest behind in games play (so a newly added one
-        catches up first), each against a random opponent within max_diff
-        (by the current estimate): preferably one also behind, then one
-        with few games, then one not met yet. Tries many random orders and
-        keeps the best."""
+        """As many engines as possible play each round, each against a
+        random opponent within max_diff (by the current estimate). Most
+        important: the engines furthest behind in games play (so a newly
+        added one catches up first); then as many engines that still need
+        games as possible; then few games for engines that are done, and
+        few rematches. A pair that met in the previous round doesn't meet
+        again in this one (an engine rather sits out), unless no game at all
+        is possible otherwise. Tries many random orders and keeps the best."""
         needy, g, ok = self._elo_need()
         if not needy:
             return [], None
+        need = set(needy)
         lvl = min(g[i] for i in needy)
         must = {i for i in needy if g[i] == lvl}
         met = self._meetings()
+        prev = {frozenset(p) for p in self._pairings.get(rnd - 1, ([], None))[0]}
+        prev |= {frozenset((e["white"], e["black"])) for e in self.games
+                 if e["round"] == rnd - 1}
         rng = random.Random()
         best, best_key = [], None
-        for _ in range(300):
-            order = sorted(must, key=lambda i: (len(ok[i]), rng.random()))
-            free, pairs = set(range(self.n)), []
-            covered = extra = rematches = 0
-            for p in order:
-                if p not in free:
-                    continue
-                cand = [q for q in ok[p] if q in free]
-                if not cand:
-                    continue
+        for avoid in (prev, set()):
+            for t in range(300):
+                # Alternate: furthest behind first / most constrained first
+                order = sorted(needy, key=lambda i: (
+                    (g[i] if t % 2 else 0), len(ok[i]), rng.random()))
+                free, pairs = set(range(self.n)), []
+                n_must = n_need = extra = rematches = 0
+                for p in order:
+                    if p not in free:
+                        continue
+                    cand = [q for q in ok[p] if q in free and frozenset((p, q)) not in avoid]
+                    if not cand:
+                        continue
 
-                def pref(q, p=p):
-                    return (q not in must, g[q], met.get((min(p, q), max(p, q)), 0))
-                top = min(pref(q) for q in cand)
-                q = rng.choice([q for q in cand if pref(q) == top])
-                free -= {p, q}
-                pairs.append((p, q))
-                covered += 1 + (q in must)
-                extra += q not in must
-                rematches += top[2]
-            key = (covered, -extra, -rematches)
-            if best_key is None or key > best_key:
-                best, best_key = pairs, key
+                    def pref(q, p=p):
+                        return (q not in need, g[q], met.get((min(p, q), max(p, q)), 0))
+                    top = min(pref(q) for q in cand)
+                    q = rng.choice([q for q in cand if pref(q) == top])
+                    free -= {p, q}
+                    pairs.append((p, q))
+                    n_must += (p in must) + (q in must)
+                    n_need += 1 + (q in need)
+                    extra += q not in need
+                    rematches += top[2]
+                key = (n_must, n_need, -extra, -rematches)
+                if best_key is None or key > best_key:
+                    best, best_key = pairs, key
+            if best:
+                break
         return [self._assign_colors(a, b, rnd) for a, b in best], None
 
     def _pair_rec(self, order: list, met: dict, limit: int) -> Optional[list]:

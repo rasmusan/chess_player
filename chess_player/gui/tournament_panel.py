@@ -247,9 +247,10 @@ class TournamentPanelMixin:
         t.config(tabs=(tab,))
         elo = snap.get("elo")
         self._set_elo_mode(bool(elo))
+        # Elo estimate: ranked by Elo, so points and tie-break are left out
         t.insert("end", f"{'#':>2}\t{'Engine':<17} {'G':>2} {'W':>2} {'D':>2} "
-                        f"{'L':>2} {'Pts':>5} {'SB':>6}"
-                        + (f" {'Elo':>5}" if elo else ""), "hdr")
+                        f"{'L':>2}"
+                        + (f" {'Elo':>5}" if elo else f" {'Pts':>5} {'SB':>6}"), "hdr")
         for r in rows:
             side = playing.get(r["name"])
             if side:
@@ -267,9 +268,10 @@ class TournamentPanelMixin:
             t.insert("end", "\t", tag)
             self._insert_name(t, r["name"], 17, tag)
             t.insert("end", f" {r['games']:>2} {r['wins']:>2} "
-                            f"{r['draws']:>2} {r['losses']:>2} {r['points']:>5g} "
-                            f"{r['sb']:>6.2f}", tag)
-            if elo:
+                            f"{r['draws']:>2} {r['losses']:>2}", tag)
+            if not elo:
+                t.insert("end", f" {r['points']:>5g} {r['sb']:>6.2f}", tag)
+            else:
                 t.insert("end", f" {r['elo']:>5}", tag)
                 if r["elo_fixed"]:
                     t.insert("end", "*", "dim")
@@ -338,8 +340,8 @@ class TournamentPanelMixin:
         win.transient(self.root)
         tk.Label(win, text=name, font=self._font(12, "bold"), fg="white", bg=BG,
                  anchor="w").pack(fill="x")
-        info = (f"Rank {row['rank']} · {row['points']:g} pts · "
-                f"+{row['wins']} ={row['draws']} -{row['losses']}")
+        info = (f"Rank {row['rank']} · " + ("" if elo else f"{row['points']:g} pts · ")
+                + f"+{row['wins']} ={row['draws']} -{row['losses']}")
         if elo:
             i = elo["names"].index(name)
             start, now = elo["history"][0][i], elo["history"][-1][i]

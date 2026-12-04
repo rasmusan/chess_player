@@ -43,6 +43,40 @@ class SwissTest(unittest.TestCase):
         self.assertEqual(len(byes), len(set(byes)))
 
 
+class EloPairingTest(unittest.TestCase):
+    def make(self, n=6, count=6, max_diff=150.0):
+        t = Tournament([str(i) for i in range(n)], "elo", count)
+        t.elo.update(max_diff=max_diff, known={str(i): 1500.0 + 100 * i for i in range(n)},
+                     games={str(i): 1000 for i in range(n)})
+        return t
+
+    def test_full_rounds_without_back_to_back_rematch(self):
+        t = self.make()
+        rnd, prev = 0, set()
+        while t.has_round(rnd):
+            pairs = t.pairings(rnd)[0]
+            this = {frozenset(p) for p in pairs}
+            players = [p for pair in pairs for p in pair]
+            self.assertEqual(len(players), len(set(players)))
+            # Chain 0-1-2-3-4-5 in range: 3 games, or 2 avoiding last round's.
+            # Once 1-4 are done, 0 and 5 can only replay 1 and 4.
+            if rnd < 6:
+                self.assertFalse(this & prev, f"round {rnd}: {pairs}")
+                self.assertGreaterEqual(len(pairs), 2, f"round {rnd}: {pairs}")
+            for w, b in pairs:
+                t.record(rnd, w, b, "1/2-1/2")
+            prev, rnd = this, rnd + 1
+        self.assertTrue(all(c >= 6 for c in t._games_per_engine()))
+
+    def test_only_pair_may_repeat(self):
+        t = self.make(n=2, count=3)
+        for rnd in range(3):
+            pairs = t.pairings(rnd)[0]
+            self.assertEqual(len(pairs), 1)
+            t.record(rnd, *pairs[0], "1/2-1/2")
+        self.assertFalse(t.has_round(3))
+
+
 class ExtendTest(unittest.TestCase):
     def test_set_count_keeps_played_rounds(self):
         for fmt, n in (("rr", 3), ("rr", 4), ("swiss", 5)):

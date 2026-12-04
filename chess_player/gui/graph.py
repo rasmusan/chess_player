@@ -74,7 +74,8 @@ class GraphMixin:
         with None on the other side's plies and where the engine reported
         nothing. Evals are normalised to White's POV. hist=None redraws the
         last data (after toggling metrics or a resize).
-        The selected metrics are stacked top to bottom with a shared legend.
+        The selected metrics are stacked top to bottom (no legend: the
+        series colors match the White/Black player names).
         """
         if hist is not None:
             self._graph_hist = hist
@@ -94,27 +95,14 @@ class GraphMixin:
         if not metrics and not elo:
             metrics = ["eval"]
         cards = metrics + (["elo"] if elo else [])   # Elo always lowest
-        LEG = round(50 * k) if metrics else 0   # White/Black legend
         GAP = round(12 * k)   # space between the graph cards
-        sec = (H - LEG - GAP * (len(cards) - 1)) / len(cards)
+        sec = (H - GAP * (len(cards) - 1)) / len(cards)
         for j, m in enumerate(cards):
             if m == "elo":
                 self._plot_elo(j * (sec + GAP), sec)
                 continue
             w_vals, b_vals = self._graph_hist.get(m, ([], []))
             self._plot_metric(m, j * (sec + GAP), sec, w_vals, b_vals)
-        if not metrics:
-            return
-
-        # Legend — Black on top, White below (mirrors board orientation)
-        ML = round(50 * k)
-        for y_off, color, label in [
-            (H - LEG + 16 * k, self.C_B, f"B: {self.black_name[:24]}"),
-            (H - LEG + 36 * k, self.C_W, f"W: {self.white_name[:24]}"),
-        ]:
-            c.create_line(ML, y_off, ML + 16, y_off, fill=color, width=2)
-            c.create_text(ML + 20, y_off, text=label, fill=color,
-                          font=self._font(10), anchor="w")
 
     def _plot_metric(self, metric: str, top: float, height: float,
                      w_vals: list, b_vals: list):
