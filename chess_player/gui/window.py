@@ -158,7 +158,9 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
     def _tw(self) -> int:
         if not self._tpanel_shown:
             return 0
-        return round((self.TW + (self.TW_ELO if self._t_elo else 0)) * self._scale)
+        if self._t_fit_w:   # fitted to the standings and results
+            return self._t_fit_w
+        return round(self.TW * self._scale)
 
     def _update_min_size(self):
         """Set the content's natural size (board at its default size) and use
@@ -438,11 +440,9 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._gcv.bind("<Configure>", lambda e: self._draw_graph())
         self._bind_graph_hover()
 
-        # ── Bottom bars, packed bottom-up: buttons, move list, status ──
+        # ── Bottom bars, packed bottom-up: buttons, status ──
         bf = tk.Frame(r, bg="#222222", pady=6, padx=10)
         bf.pack(side="bottom", fill="x")
-        mf = tk.Frame(r, bg="#111111", pady=4, padx=10)
-        mf.pack(side="bottom", fill="x")
         sf = tk.Frame(r, bg="#1a1a1a", pady=5, padx=10)
         sf.pack(side="bottom", fill="x")
         content.pack(side="top", fill="both", expand=True)
@@ -456,14 +456,6 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._last_move_lbl = self._lbl(sf, "", self._font(11, "bold"),
                                         fg="#ffaa00", bg="#1a1a1a")
         self._last_move_lbl.pack(side="right")
-
-        # ── Move list (wraps at the window width) ──
-        self._moves_lbl = self._lbl(mf, "", self._font(10), fg="#aaaaaa",
-                                    bg="#111111", wraplength=px + self.GW - 20,
-                                    justify="left")
-        self._moves_lbl.pack(side="left")
-        mf.bind("<Configure>", lambda e: self._moves_lbl.config(
-            wraplength=max(100, e.width - 20)))
 
         # ── Button bar ──
         # All buttons fill the bar's height, so text buttons line up with the
@@ -603,7 +595,6 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._draw_graph({})
         self._status.config(text="Restarting...")
         self._last_move_lbl.config(text="")
-        self._moves_lbl.config(text="")
         for frame, nm, tm in [
             (self._wf, self._wn, self._wt),
             (self._bf, self._bn, self._bt),
@@ -648,8 +639,6 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             self._status.config(text=d["status"])
         if "move" in d:
             self._last_move_lbl.config(text=d["move"])
-        if "moves_text" in d:
-            self._moves_lbl.config(text=d["moves_text"])
         if "graph_history" in d:
             self._draw_graph(d["graph_history"])
         if "tournament" in d:

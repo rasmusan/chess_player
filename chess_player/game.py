@@ -90,7 +90,6 @@ class Game:
         self.btime      = self.black_total
         self.white_eval: Optional[str] = None
         self.black_eval: Optional[str] = None
-        self._move_texts: list[str]    = []
         # Per-ply stats per side, parallel + same length (None on the other
         # side's plies). Evals are normalised to White's POV.
         self._hist: dict = {m: ([], []) for m in GRAPH_METRICS}
@@ -328,22 +327,14 @@ class Game:
             score_str  = f" [{score}]" if score else ""
             print(f"{prefix} {san:<9s}{score_str}  ({elapsed:.2f}s)", flush=True)
 
-            if turn == chess.WHITE:
-                self._move_texts.append(f"{move_num}. {san}")
-            else:
-                if self._move_texts:
-                    self._move_texts[-1] += f" {san}"
-                else:
-                    self._move_texts.append(f"{move_num}... {san}")
+            if turn == chess.BLACK:
                 move_num += 1
 
-            moves_display = "  ".join(self._move_texts[-10:])
             move_lbl = f"{move_num - (0 if turn == chess.WHITE else 1)}. {san}"
             self._gui(
                 board=self.board,
                 last_move=move,
                 move=move_lbl,
-                moves_text=moves_display,
             )
 
             print(board_ascii(self.board))

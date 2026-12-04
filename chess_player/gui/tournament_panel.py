@@ -9,8 +9,7 @@ from ..formatting import fmt_time
 class TournamentPanelMixin:
     # ── Tournament panel (right of the graph) ──
 
-    TW   = 380         # tournament panel width (px)
-    TW_ELO = 56        # extra width for the Elo column
+    TW   = 380         # tournament panel width (px) until it is fitted to its content
     T_BG = "#161616"
     # Elo graph line colors, in engine order (categorical, for a dark surface);
     # engines beyond the eighth reuse them with dashed lines
@@ -50,13 +49,9 @@ class TournamentPanelMixin:
         self._t_table = tk.Text(self._t_table_box, height=3, **TXT)
         self._t_table.pack(fill="both", expand=True)
 
-        # Elo: note on fixed ratings (shown while the tournament estimates Elo;
-        # the Elo graph is in the graph panel)
-        self._t_elo_box = eb = tk.Frame(p, bg=BG)
-        self._t_elo_note = tk.Label(eb, text="", font=self._font(8), fg="#777777",
-                                    bg=BG, anchor="w")
-        self._t_elo_note.pack(side="left")
+        # Elo data of the shown tournament, for the Elo graph in the graph panel
         self._t_elo_data = None
+        self._t_fit_w = None   # panel width that fits the table and results (px)
 
         self._t_recent_lbl = tk.Label(p, text="Recent results", font=self._font(9, "bold"),
                                       fg="#777777", bg=BG, anchor="w")
@@ -206,12 +201,10 @@ class TournamentPanelMixin:
         status, rows = snap["status"], snap["rows"]
         self._t_title.config(text=snap["title"])
 
-        lines = [f"{snap['progress']}   ·   {snap['tc']}"]
+        lines = [snap["progress"]]
         color = "#aaaaaa"
         if status == "starting":
             lines.append("Starting engines…")
-        elif status == "running" and snap["current"]:
-            lines.append(f"Now: ♙ {snap['current'][0]} – ♟ {snap['current'][1]}")
         elif status == "finished":
             winners = [r["name"] for r in rows if r["rank"] == 1]
             lines.append(("Winner: " if len(winners) == 1 else "Shared 1st: ")
@@ -247,10 +240,14 @@ class TournamentPanelMixin:
         t.config(tabs=(tab,))
         elo = snap.get("elo")
         self._set_elo_mode(bool(elo))
+        # Name columns as wide as the longest name (capped; longer ones are
+        # cut off with a tooltip), so the panel fits its content
+        longest = max((len(r["name"]) for r in rows), default=6)
+        nw_t, nw_r = max(6, min(17, longest)), min(14, longest)
         # Elo estimate: ranked by Elo, so points and tie-break are left out
-        t.insert("end", f"{'#':>2}\t{'Engine':<17} {'G':>2} {'W':>2} {'D':>2} "
-                        f"{'L':>2}"
-                        + (f" {'Elo':>5}" if elo else f" {'Pts':>5} {'SB':>6}"), "hdr")
+        hdr_rest = (f"{'Engine':<{nw_t}} {'G':>2} {'W':>2} {'D':>2} {'L':>2}"
+                    + (f" {'Elo':>5}" if elo else f" {'Pts':>5} {'SB':>6}"))
+        t.insert("end", f"{'#':>2}\t{hdr_rest}", "hdr")
         for r in rows:
             side = playing.get(r["name"])
             if side:
@@ -266,7 +263,7 @@ class TournamentPanelMixin:
                 t.insert("end", "♙" if side == "W" else "♟",
                          "side_w" if side == "W" else "side_b")
             t.insert("end", "\t", tag)
-            self._insert_name(t, r["name"], 17, tag)
+            self._insert_name(t, r["name"], nw_t, tag)
             t.insert("end", f" {r['games']:>2} {r['wins']:>2} "
                             f"{r['draws']:>2} {r['losses']:>2}", tag)
             if not elo:
@@ -285,9 +282,6 @@ class TournamentPanelMixin:
         t.config(state="disabled")
         self._fit_table_height(len(rows) + 1)
         if elo:
-            self._t_elo_note.config(
-                text="* fixed Elo (a reference, not estimated)" if any(elo["fixed"]) else
-                f"start {elo['initial']:g}, max change {elo['k']:g}/game")
             self._t_elo_data = elo
             self._draw_graph()
 
@@ -303,20 +297,35 @@ class TournamentPanelMixin:
                 t.insert("end", "\n")
             t.insert("end", f"R{e['round']:<3}", "dim")
             if e["type"] == "bye":
-                self._insert_name(t, e["name"], 14)
+                self._insert_name(t, e["name"], nw_r)
                 t.insert("end", " ")
                 t.insert("end", "bye (+1)", "dim")
                 continue
             res = e["result"].replace("1/2", "½")
-            self._insert_name(t, e["white"], 14)
+            self._insert_name(t, e["white"], nw_r)
             t.insert("end", " ")
             t.insert("end", f"{res:^5}", "draw" if "½" in res else "win")
             t.insert("end", " ")
-            self._insert_name(t, e["black"], 14)
+            self._insert_name(t, e["black"], nw_r)
             t.insert("end", " ")
             t.insert("end", e["reason"], "dim")
         t.config(state="disabled")
         t.yview_moveto(0.0)
+        res_w = max(map(f_txt.measure, t.get("1.0", "end-1c").splitlines()), default=0)
+        self._fit_panel_width(tab + f_txt.measure(hdr_rest + ("*" if elo else "")), res_w)
+
+    def _fit_panel_width(self, table_w: int, res_w: int):
+        """Size the panel to its widest content: the standings or a results
+        line (the results scrollbar's width is kept free)."""
+        sb_w = round(18 * self._scale)
+        text_pad = 2 * int(self._t_table.cget("padx")) + 4
+        self._t_title.update_idletasks()   # its requested size after a new title
+        title_w = self._t_title.winfo_reqwidth() + self._t_close.winfo_reqwidth() + 16
+        w = max(table_w + text_pad, res_w + text_pad + sb_w, title_w) + 2 * 10
+        if self._t_fit_w is None or abs(w - self._t_fit_w) > 1:
+            self._t_fit_w = w
+            self._update_min_size()
+            self._layout()
 
     # ── Matches of one engine (click its row in the standings) ──
 
@@ -425,15 +434,11 @@ class TournamentPanelMixin:
     # ── Elo column and graph ──
 
     def _set_elo_mode(self, on: bool):
-        """While the shown tournament estimates Elo: widen the panel for the
-        Elo column, show the note below the standings and offer the Elo graph."""
+        """While the shown tournament estimates Elo: offer the Elo graph."""
         if on == self._t_elo:
             return
         self._t_elo = on
-        if on:
-            self._t_elo_box.pack(fill="x", padx=10, pady=(4, 0), before=self._t_recent_lbl)
-        else:
-            self._t_elo_box.pack_forget()
+        if not on:
             self._t_elo_data = None
         self._show_elo_graph_btn(on)
         self._update_min_size()
@@ -489,7 +494,6 @@ class TournamentPanelMixin:
         self._draw_board(chess.Board())
         self._draw_graph({})
         self._last_move_lbl.config(text="")
-        self._moves_lbl.config(text="")
         for frame, nm, tm, t in [
             (self._wf, self._wn, self._wt, white_time),
             (self._bf, self._bn, self._bt, black_time),
