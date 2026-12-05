@@ -105,27 +105,30 @@ class TournamentPanelMixin:
         self._update_min_size()
         self._layout()
 
-    def _pawn_marker(self, white: bool, font=None):
+    def _pawn_marker(self, white: bool, font=None, on_light: bool = False):
         """Small pawn image sized to the text of `font` (default: the standings
         font): solid white for White, black with a white outline for Black (so
-        both read clearly on the dark background). None without PIL / pieces.png."""
+        both read clearly on the dark background); on_light: White with a
+        dark outline. None without PIL / pieces.png."""
         if not self._piece_src:
             return None
         h = max(8, (font or self._font(9)).metrics("linespace") - 1)
-        key = (white, h)
+        key = (white, h, on_light)
         cache = self.__dict__.setdefault("_pawn_marks", {})
         if key in cache:
             return cache[key]
         from PIL import ImageTk
         from .board import piece_silhouette
         shape = self._piece_src[(chess.PAWN, True)].getchannel("A")
-        img = piece_silhouette(shape, white, h - 2)   # 1 px margin for the outline
+        img = piece_silhouette(shape, white, h - 2, on_light)   # 1 px margin for the outline
         cache[key] = ImageTk.PhotoImage(img)
         return cache[key]
 
     def _set_name_label(self, lbl, name: str, white: bool, font=None):
-        """Show `name` with a White/Black pawn image (glyph without PIL)."""
-        img = self._pawn_marker(white, font or self._font(13, "bold"))
+        """Show `name` with a White/Black pawn image (glyph without PIL).
+        White's player panel is light: its pawn gets a dark outline."""
+        on_light = lbl is getattr(self, "_wn", None)
+        img = self._pawn_marker(white, font or self._font(13, "bold"), on_light)
         if img:
             lbl.config(text=f" {name}", image=img, compound="left")
             lbl._pawn_img = img   # keep a reference
@@ -496,12 +499,8 @@ class TournamentPanelMixin:
         self._draw_board(chess.Board())
         self._draw_graph({})
         self._last_move_lbl.config(text="")
-        for frame, nm, tm, t in [
-            (self._wf, self._wn, self._wt, white_time),
-            (self._bf, self._bn, self._bt, black_time),
-        ]:
-            for w in (frame, *frame.winfo_children()):
-                w.config(bg=self.BG_IDLE)
+        self._set_active_panel(None)
+        for tm, t in ((self._wt, white_time), (self._bt, black_time)):
             if t is not None:
                 tm.config(text=fmt_time(t))
         self._update_action_btn()

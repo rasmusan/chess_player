@@ -81,22 +81,26 @@ def load_piece_sprites():
     return src
 
 
-def piece_silhouette(shape, white: bool, inner_h: int):
+def piece_silhouette(shape, white: bool, inner_h: int, on_light: bool = False):
     """PIL image of a piece silhouette (`shape`: an alpha mask) scaled to
     `inner_h` px plus a 1 px margin: solid white for White, black with a
     white outline for Black. Reads clearly at small sizes and on dark
-    backgrounds, unlike the scaled-down board sprites."""
+    backgrounds, unlike the scaled-down board sprites. on_light: White gets
+    a dark outline instead (for a light background)."""
     from PIL import Image, ImageFilter
     w = max(3, round(shape.width * inner_h / shape.height))
     mask = shape.resize((w, inner_h), Image.LANCZOS)
     canvas_mask = Image.new("L", (w + 2, inner_h + 2), 0)
     canvas_mask.paste(mask, (1, 1))
-    img = Image.new("RGBA", canvas_mask.size, (255, 255, 255, 255))
-    if white:
+    if white and not on_light:
+        img = Image.new("RGBA", canvas_mask.size, (255, 255, 255, 255))
         img.putalpha(canvas_mask)
         return img
+    edge, fill = ((40, 40, 40, 255), (255, 255, 255, 255)) if white else \
+                 ((255, 255, 255, 255), (0, 0, 0, 255))
+    img = Image.new("RGBA", canvas_mask.size, edge)
     img.putalpha(canvas_mask.filter(ImageFilter.MaxFilter(3)))
-    body = Image.new("RGBA", canvas_mask.size, (0, 0, 0, 255))
+    body = Image.new("RGBA", canvas_mask.size, fill)
     body.putalpha(canvas_mask)
     return Image.alpha_composite(img, body)
 

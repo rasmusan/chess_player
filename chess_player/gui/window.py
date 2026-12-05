@@ -30,7 +30,16 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
     DARK    = "#B58863"
     HI      = "#CDD16E"   # last-move highlight
     BG_IDLE = "#2b2b2b"
-    BG_ACTV = "#3a5a00"
+    # Player panels: background and text colors per side; GLOW = the border
+    # of the side to move, GLOW_W its width (px, fading inwards)
+    PANEL_STYLE = {
+        chess.WHITE: {"bg": "#e4e4e4", "name": "#1a1a1a", "clock": "#1d5fa8",
+                      "caps": "#555555"},
+        chess.BLACK: {"bg": "#2b2b2b", "name": "white", "clock": "#55aaff",
+                      "caps": "#bbbbbb"},
+    }
+    GLOW   = "#6ee02a"
+    GLOW_W = 7
     GBG     = "#1a1a1a"   # graph background
     GCARD   = "#222222"   # background of each graph card
     C_W     = "#ffffff"   # white-engine line
@@ -281,7 +290,13 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             return
         text = ("Stop the tournament?\nIt is saved — continue it later with\n"
                 "♛ Tournament → Continue from file…")
-        self._open_stop_confirm(text, "Stop", stop, title="Stop tournament")
+        def _continue():
+            if self._tournament_running and not self._resume_event.is_set():
+                self._on_play_pause()   # ▶
+
+        # Stop ends it; Pause leaves it paused (also Escape); Continue plays on
+        self._open_stop_confirm(text, "Stop", stop, title="Stop tournament",
+                                no_text="Pause", alt=("Continue", _continue))
 
     # ── Window title bar (tournament mode: tournament name on gold) ──
 
@@ -320,8 +335,10 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             pass   # not supported (e.g. Windows 10): keep the default colours
 
     def _open_stop_confirm(self, text="Stop and reset the current game?",
-                           yes_text="Reset", on_yes=None, title="Stop game", alt=None):
-        """alt: optional (label, callback) for a second confirm button."""
+                           yes_text="Reset", on_yes=None, title="Stop game", alt=None,
+                           no_text="Cancel"):
+        """Buttons: yes_text (on_yes), no_text (just closes; also Escape) and
+        alt: optional (label, callback), a green button after them."""
         on_yes = on_yes or self._restart_cb
         tk  = self._tk
         win = tk.Toplevel(self.root)
@@ -345,6 +362,15 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         def _no():
             win.destroy()
 
+        tk.Button(bf, text=yes_text, font=self._font(9),
+                  bg="#5a1500", fg="#ff5533", relief="flat", padx=12, pady=4,
+                  activebackground="#7a2000", activeforeground="#ff7755",
+                  cursor="hand2", command=_yes).pack(side="left", padx=(0, 8))
+        tk.Button(bf, text=no_text, font=self._font(9),
+                  bg="#3a3a3a", fg="#aaaaaa", relief="flat", padx=12, pady=4,
+                  activebackground="#555555", activeforeground="white",
+                  cursor="hand2", command=_no).pack(side="left")
+
         if alt:
             def _alt():
                 win.destroy()
@@ -352,21 +378,40 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             tk.Button(bf, text=alt[0], font=self._font(9),
                       bg="#2a4a00", fg="#88ff44", relief="flat", padx=12, pady=4,
                       activebackground="#3a6a00", activeforeground="#aaff66",
-                      cursor="hand2", command=_alt).pack(side="left", padx=(0, 8))
-
-        tk.Button(bf, text=yes_text, font=self._font(9),
-                  bg="#5a1500", fg="#ff5533", relief="flat", padx=12, pady=4,
-                  activebackground="#7a2000", activeforeground="#ff7755",
-                  cursor="hand2", command=_yes).pack(side="left", padx=(0, 8))
-        tk.Button(bf, text="Cancel", font=self._font(9),
-                  bg="#3a3a3a", fg="#aaaaaa", relief="flat", padx=12, pady=4,
-                  activebackground="#555555", activeforeground="white",
-                  cursor="hand2", command=_no).pack(side="left")
+                      cursor="hand2", command=_alt).pack(side="left", padx=(8, 0))
 
         win.bind("<Escape>", lambda e: _no())
         win.bind("<Return>",  lambda e: _yes())
         self._center_dialog(win)
         win.wait_window()
+
+    def _set_active_panel(self, active=None):
+        """Green border on the panel of the side to move (None: neither)."""
+        for color, g in self._glows.items():
+            on = active == color
+            if g[1] != on:
+                g[1] = on
+                self._draw_glow(color)
+
+    def _draw_glow(self, color):
+        glow, on = self._glows[color]
+        glow.delete("all")
+        if not on:
+            return
+        w, h = glow.winfo_width(), glow.winfo_height()
+        bg = self.PANEL_STYLE[color]["bg"]
+        # Within the panel's padding, so the labels never cover it
+        pad = min(int(glow.master.cget("pady")), int(glow.master.cget("padx")))
+        n = max(2, min(round(self.GLOW_W * self._scale), pad - 1))
+
+        def mix(a, b, t):   # a → b
+            ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+            cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+            return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
+
+        for i in range(n):   # outermost line full green, fading to the background
+            t = (i / n) ** 0.8
+            glow.create_rectangle(i, i, w - 1 - i, h - 1 - i, outline=mix(self.GLOW, bg, t))
 
     def _center_dialog(self, win):
         win.update_idletasks()
@@ -403,23 +448,38 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._build_tournament_panel(content)
 
         # ── Player panels ──
-        def player_panel(parent):
-            f  = tk.Frame(parent, bg=self.BG_IDLE, pady=8, padx=10)
+        # White's is light, Black's dark. The side to move gets a green border
+        # fading inwards, drawn on a canvas behind the labels (they sit inside
+        # the panel's padding, clear of the border).
+        self._glows = {}
+
+        def player_panel(parent, color):
+            st = self.PANEL_STYLE[color]
+            PX, PY = 10, 8
+            f  = tk.Frame(parent, bg=st["bg"], pady=PY, padx=PX)
             f.pack(fill="x")
-            nm = self._lbl(f, "", self._font(13, "bold"))
+            glow = tk.Canvas(f, bg=st["bg"], highlightthickness=0, bd=0)
+            # place() is relative to the frame's inside (within its padding):
+            # extend over the padding, where the border is drawn
+            glow.place(x=-PX, y=-PY, relwidth=1, relheight=1, width=2 * PX, height=2 * PY)
+            glow.tk.call("lower", glow._w)   # below the labels (Canvas.lower is for items)
+            glow.bind("<Configure>", lambda e, c=color: self._draw_glow(c))
+            self._glows[color] = [glow, False]
+            nm = self._lbl(f, "", self._font(13, "bold"), fg=st["name"], bg=st["bg"])
             nm.pack(side="left")
-            tm = self._lbl(f, "--:--.-", self._font(16, "bold"), fg="#55aaff")
+            tm = self._lbl(f, "--:--.-", self._font(16, "bold"), fg=st["clock"], bg=st["bg"])
             tm.pack(side="right", padx=(0, 14))
             # Net material captured from the opponent, left of the clock
-            cp = self._lbl(f, "", self._font(12, family="Segoe UI Symbol"), fg="#bbbbbb")
+            cp = self._lbl(f, "", self._font(12, family="Segoe UI Symbol"), fg=st["caps"],
+                           bg=st["bg"])
             cp.pack(side="right", padx=(0, 10))
             return f, nm, tm, cp
 
-        self._bf, self._bn, self._bt, self._bc = player_panel(left)
+        self._bf, self._bn, self._bt, self._bc = player_panel(left, chess.BLACK)
 
         self._canvas = tk.Canvas(left, width=px, height=px, highlightthickness=0,
                                  bg=self.BG_IDLE)
-        self._wf, self._wn, self._wt, self._wc = player_panel(left)
+        self._wf, self._wn, self._wt, self._wc = player_panel(left, chess.WHITE)
         self._set_name_label(self._wn, self.white_name, True)
         self._set_name_label(self._bn, self.black_name, False)
         # White's panel is packed before the canvas so it keeps its height
@@ -595,12 +655,8 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._draw_graph({})
         self._status.config(text="Restarting...")
         self._last_move_lbl.config(text="")
-        for frame, nm, tm in [
-            (self._wf, self._wn, self._wt),
-            (self._bf, self._bn, self._bt),
-        ]:
-            for w in (frame, *frame.winfo_children()):
-                w.config(bg=self.BG_IDLE)
+        self._set_active_panel(None)
+        for tm in (self._wt, self._bt):
             tm.config(text="--:--.-")
         self._update_action_btn()
 
@@ -648,14 +704,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         if "reset_play_btn" in d:
             self.reset_play_button()
         if "active" in d:
-            active = d["active"]
-            for frame, nm, tm, color in [
-                (self._wf, self._wn, self._wt, chess.WHITE),
-                (self._bf, self._bn, self._bt, chess.BLACK),
-            ]:
-                bg = self.BG_ACTV if active == color else self.BG_IDLE
-                for w in (frame, *frame.winfo_children()):
-                    w.config(bg=bg)
+            self._set_active_panel(d["active"])
         if "engine_changed" in d:
             self._update_engine_name(*d["engine_changed"])
         if "play_btn_enabled" in d:
