@@ -411,6 +411,8 @@ class TournamentPanelMixin:
                 else:
                     t.insert("end", f"{d:>+7.1f}", "up" if d > 0 else "down")
                 t.insert("end", f" {mine + d:>5.0f}")
+            elif elo:   # a loss on time, ignored for the Elo
+                t.insert("end", f" {'':>7} {'ignored':>7}", "dim")
         cur = snap.get("current")
         if cur and name in cur:
             opp = cur[1] if cur[0] == name else cur[0]

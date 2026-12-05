@@ -44,37 +44,105 @@ class SwissTest(unittest.TestCase):
 
 
 class EloPairingTest(unittest.TestCase):
-    def make(self, n=6, count=6, max_diff=150.0):
-        t = Tournament([str(i) for i in range(n)], "elo", count)
-        t.elo.update(max_diff=max_diff, known={str(i): 1500.0 + 100 * i for i in range(n)},
-                     games={str(i): 1000 for i in range(n)})
+    def make(self, elos, count=6, max_diff=0.0, fixed=()):
+        """Engines named by index with start Elos `elos`; ratings barely move
+        (tiny max change), so the windows stay as set up."""
+        names = [str(i) for i in range(len(elos))]
+        t = Tournament(names, "elo", count)
+        t.elo.update(max_diff=max_diff, k=0.01, k_settled=0.01,
+                     known={n: float(e) for n, e in zip(names, elos)},
+                     games={n: 1000 for n in names},
+                     fixed={n: i in fixed for i, n in enumerate(names)})
         return t
 
-    def test_full_rounds_without_back_to_back_rematch(self):
-        t = self.make()
-        rnd, prev = 0, set()
+    def rounds(self, t, rnd=0):
+        """Play to the end (draws); yields (round, pairs) before recording."""
         while t.has_round(rnd):
             pairs = t.pairings(rnd)[0]
-            this = {frozenset(p) for p in pairs}
             players = [p for pair in pairs for p in pair]
             self.assertEqual(len(players), len(set(players)))
-            # Chain 0-1-2-3-4-5 in range: 3 games, or 2 avoiding last round's.
-            # Once 1-4 are done, 0 and 5 can only replay 1 and 4.
-            if rnd < 6:
-                self.assertFalse(this & prev, f"round {rnd}: {pairs}")
-                self.assertGreaterEqual(len(pairs), 2, f"round {rnd}: {pairs}")
+            yield rnd, pairs
             for w, b in pairs:
                 t.record(rnd, w, b, "1/2-1/2")
-            prev, rnd = this, rnd + 1
-        self.assertTrue(all(c >= 6 for c in t._games_per_engine()))
+            rnd += 1
+
+    def r_games(self, t):
+        fixed = t.elo_fixed()
+        return [c for c, f in zip(t._games_per_engine(), fixed) if not f]
+
+    def test_full_rounds_equal_games_no_back_to_back(self):
+        t = self.make([1500] * 6)
+        prev = set()
+        for rnd, pairs in self.rounds(t):
+            self.assertEqual(len(pairs), 3, f"round {rnd}")
+            this = {frozenset(p) for p in pairs}
+            self.assertFalse(this & prev, f"round {rnd}: {pairs}")
+            prev = this
+        self.assertEqual(set(t._games_per_engine()), {6})
+
+    def test_odd_number_differs_by_at_most_one(self):
+        t = self.make([1500] * 5, count=8)
+        for rnd, pairs in self.rounds(t):
+            g = self.r_games(t)
+            self.assertLessEqual(max(g) - min(g), 1, f"round {rnd}")
+            if max(g) < 7:
+                self.assertEqual(len(pairs), 2, f"round {rnd}: {pairs}")
+
+    def test_fixed_play_every_round_never_each_other(self):
+        t = self.make([1500] * 6, count=4, fixed={4, 5})
+        for rnd, pairs in self.rounds(t):
+            self.assertFalse(any({a, b} == {4, 5} for a, b in pairs))
+            if rnd < 4:
+                self.assertEqual(len(pairs), 3, f"round {rnd}: {pairs}")
+            g = self.r_games(t)
+            self.assertLessEqual(max(g) - min(g), 1)
+        self.assertEqual(set(self.r_games(t)), {4})
+
+    def test_late_engine_catches_up_alone(self):
+        t = self.make([1500] * 4, count=8)
+        for rnd, _ in self.rounds(t):
+            if rnd == 2:
+                break
+        t.add_engine("x")   # its Elo: the start Elo, 1500
+        rnd = t.next_round(0)
+        first = True
+        for rnd, pairs in self.rounds(t, rnd):
+            g = t._games_per_engine()
+            if first or g[4] < min(g[:4]) - 1:
+                # x is behind: only x plays
+                self.assertEqual(len(pairs), 1, f"round {rnd}: {pairs}")
+                self.assertIn(4, pairs[0])
+            first = False
+        g = t._games_per_engine()
+        self.assertGreaterEqual(min(g), 8)
+
+    def test_wishes_follow_the_rating_window(self):
+        # R engine 0 at 1500; fixed opponents at 1500, 1550 and the limit
+        # 1600: weights 1, 3/4, 1/2, so games 4:3:2 (16, 12, 8 of 36)
+        t = self.make([1500, 1500, 1550, 1600], count=36, max_diff=100, fixed={1, 2, 3})
+        for _ in self.rounds(t):
+            pass
+        met = t._meetings()
+        got = [met.get((0, q), 0) for q in (1, 2, 3)]
+        self.assertEqual(sum(got), 36)
+        for n, want in zip(got, (16, 12, 8)):
+            self.assertLessEqual(abs(n - want), 1, got)
+
+    def test_ignore_games_lost_on_time(self):
+        for ignore in (False, True):
+            t = self.make([1500, 1500], count=2)
+            t.elo.update(ignore_time=ignore, k=100, k_settled=100)
+            t.record(0, 0, 1, "1-0", "time forfeit")
+            r = t.elo_history()[-1]
+            self.assertEqual(r[0] == 1500, ignore)
+            self.assertEqual(t.elo_games()[0], 1000 + (0 if ignore else 1))
+            self.assertEqual(t._games_per_engine()[0], 1)   # still played
 
     def test_only_pair_may_repeat(self):
-        t = self.make(n=2, count=3)
-        for rnd in range(3):
-            pairs = t.pairings(rnd)[0]
+        t = self.make([1500, 1600], count=3, max_diff=150)
+        for rnd, pairs in self.rounds(t):
             self.assertEqual(len(pairs), 1)
-            t.record(rnd, *pairs[0], "1/2-1/2")
-        self.assertFalse(t.has_round(3))
+        self.assertEqual(rnd, 2)
 
 
 class ExtendTest(unittest.TestCase):

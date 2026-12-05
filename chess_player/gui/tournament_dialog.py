@@ -52,7 +52,8 @@ class TournamentDialogMixin:
             if e:
                 saved.update(elo_k=e["k"], elo_k_settled=e.get("k_settled", e["k"]),
                              elo_settle_games=e.get("settle_games", 0),
-                             elo_initial=e["initial"], elo_max_diff=e.get("max_diff", 0))
+                             elo_initial=e["initial"], elo_max_diff=e.get("max_diff", 0),
+                             elo_ignore_time=e.get("ignore_time", False))
         tc = self._settings_get_cb() if self._settings_get_cb else default_time_control()
 
         items = [(disp, path) for disp, path, _ in engine_candidates()]
@@ -202,8 +203,9 @@ class TournamentDialogMixin:
                 return
             # Info / profiles changed: rebuild the list, keeping the selection
             # and engines added from disk
-            chosen = {items[j][1] for j in lb.curselection()}
-            extra = [it for it in items if os.path.isfile(it[1])]
+            removed = self.__dict__.get("_removed_engines", set())
+            chosen = {items[j][1] for j in lb.curselection()} - removed
+            extra = [it for it in items if os.path.isfile(it[1]) and it[1] not in removed]
             items[:] = [(d, p) for d, p, _ in engine_candidates()]
             have = {p for _, p in items}
             items.extend(it for it in extra if it[1] not in have)
@@ -315,9 +317,42 @@ class TournamentDialogMixin:
             "Pairing: max ΔElo:", saved.get("elo_max_diff", ELO_DEFAULTS["max_diff"]))
         diff_note = tk.Label(eo3, text="0 = no limit", font=self._font(9), fg=DIM, bg=PANEL)
         diff_note.pack(side="left", padx=(10, 0))
-        diff_e.bind("<KeyRelease>", lambda e: _update())
+        # How much an engine wants opponents across its window: most at an
+        # equal rating, half at ±max ΔElo (flat without a limit)
+        s = self._scale
+        pw, ph = round(64 * s), round(22 * s)
+        pref_cv = tk.Canvas(eo3, width=pw, height=ph, bg=PANEL, highlightthickness=0)
+        pref_cv.pack(side="left", padx=(10, 0))
+
+        def _draw_pref():
+            c = pref_cv
+            c.delete("all")
+            try:
+                limited = float(diff_e.get().strip() or 0) > 0
+            except ValueError:
+                limited = False
+            x0, x1, base, top = 2, pw - 2, ph - 3, 3
+            half = base - (base - top) / 2
+            edge = half if limited else top
+            c.create_polygon(x0, base, x0, edge, (x0 + x1) / 2, top, x1, edge, x1, base,
+                             fill="#2e4a66", outline="#6fa8dc")
+            c.create_line(x0 - 2, base, x1 + 2, base, fill="#777777")
+            c.create_line((x0 + x1) / 2, base, (x0 + x1) / 2, base + 3, fill="#777777")
+
+        _draw_pref()
+        # Redraw (and recount the games) on any change, typed or pasted
+        diff_var = tk.StringVar(value=diff_e.get())
+        diff_e.config(textvariable=diff_var)
+        diff_var.trace_add("write", lambda *_: (_draw_pref(), _update()))
+        ignore_time_var = tk.BooleanVar(value=bool(saved.get("elo_ignore_time", False)))
+        ignore_time_cb = tk.Checkbutton(
+            elo_box, text="Ignore games lost on time", variable=ignore_time_var,
+            font=self._font(10), fg=FG, bg=PANEL, selectcolor="#2e2e2e",
+            activebackground=PANEL, activeforeground="white", cursor="hand2")
+        ignore_time_cb.pack(anchor="w", pady=(6, 0))
         elo_widgets = [init_lbl, init_e, k_lbl, k_e, k_note, k2_e, k2_note,
-                       settle_lbl, settle_e, settle_note, diff_lbl, diff_e, diff_note]
+                       settle_lbl, settle_e, settle_note, diff_lbl, diff_e, diff_note, pref_cv,
+                       ignore_time_cb]
 
         tabs = {}
 
@@ -388,7 +423,7 @@ class TournamentDialogMixin:
             except ValueError:
                 return None, f"Invalid pairing max ΔElo: {diff_e.get()!r}"
             cfg = {"k": ks[0], "k_settled": ks[1], "settle_games": settle,
-                   "initial": init, "max_diff": md}
+                   "initial": init, "max_diff": md, "ignore_time": ignore_time_var.get()}
             if locked and restart.get("elo"):
                 cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"],
                            games=restart["elo"].get("games") or {})
@@ -406,6 +441,7 @@ class TournamentDialogMixin:
                     out[key] = float(e.get())
                 except ValueError:
                     pass
+            out["elo_ignore_time"] = ignore_time_var.get()
             return out
 
         msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG)

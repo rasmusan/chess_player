@@ -31,6 +31,29 @@ def save_engine_history(path: str):
     except OSError:
         pass
 
+def remove_engine_history(path: str):
+    """Take an engine off the engine lists: the recently used engines and
+    the saved tournament selection. Raises OSError."""
+    key = os.path.normcase(os.path.abspath(path))
+
+    def keep(p):
+        return os.path.normcase(os.path.abspath(str(p))) != key
+
+    history = [p for p in load_engine_history() if keep(p)]
+    with open(_HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2)
+    tour = load_tournament_settings()
+    if any(not keep(p) for p in tour.get("engines") or []):
+        tour["engines"] = [p for p in tour["engines"] if keep(p)]
+        save_tournament_settings(tour)
+
+def engine_removable(path: str) -> bool:
+    """True if the engine is listed only as a recently used one (not from
+    the engines folder, not a profile), so it can be removed from the lists."""
+    key = os.path.normcase(os.path.abspath(path))
+    return any(os.path.normcase(p) == key and src == "recent"
+               for _, p, src in engine_candidates())
+
 
 # Last engines used for White/Black, restored on the next start
 _LAST_ENGINES_FILE = os.path.join(DATA_DIR, ".last_engines.json")
@@ -139,8 +162,9 @@ def write_json_atomic(path: str, d: dict):
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Engine info (Elo; name and author as the engine reports them), edited in
-# the engine Info dialog. Keyed by the
-# engine's absolute path. Elo None = unknown.
+# the engine Info dialog. Keyed by the engine's absolute path. An engine's
+# Elo is either fixed (a value set by hand) or evaluated (the estimate from
+# Elo estimate tournaments); both values are kept apart. None = unknown.
 # ──────────────────────────────────────────────────────────────────────────────
 
 _ENGINE_INFO_FILE = os.path.join(DATA_DIR, ".engine_info.json")
@@ -148,24 +172,34 @@ _ENGINE_INFO_FILE = os.path.join(DATA_DIR, ".engine_info.json")
 def _info_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
+def _int_or_none(v):
+    try:
+        return None if v is None else int(v)
+    except (TypeError, ValueError):
+        return None
+
 def load_engine_info(path: str) -> dict:
-    """{"elo": int|None, "elo_games": int (games the Elo is based on),
-    "elo_fixed": bool|None (None = the default, see engine_elo_fixed),
-    "uci_name": str, "uci_author": str (both as the engine reports them)}"""
+    """{"elo": int|None (the estimate), "elo_games": int (games the estimate
+    is based on), "elo_fixed": bool|None (the mode; None = the default, see
+    engine_elo_fixed), "elo_fixed_value": int|None (the fixed Elo; None =
+    the profile's UCI_Elo, if any), "uci_name": str, "uci_author": str (both
+    as the engine reports them)}"""
     d = _load_json_dict(_ENGINE_INFO_FILE).get(_info_key(path))
     d = d if isinstance(d, dict) else {}
-    elo = d.get("elo")
-    try:
-        elo = None if elo is None else int(elo)
-    except (TypeError, ValueError):
-        elo = None
+    elo = _int_or_none(d.get("elo"))
     try:
         elo_games = max(0, int(d.get("elo_games") or 0))
     except (TypeError, ValueError):
         elo_games = 0
     fixed = d.get("elo_fixed")
-    return {"elo": elo, "elo_games": elo_games,
-            "elo_fixed": None if fixed is None else bool(fixed),
+    fixed = None if fixed is None else bool(fixed)
+    fixed_value = _int_or_none(d.get("elo_fixed_value"))
+    if "elo_fixed_value" not in d and elo is not None and (
+            fixed or (fixed is None and profile_elo(path) is not None)):
+        # Older files had one Elo: for a fixed engine, it was the fixed one
+        fixed_value, elo, elo_games = elo, None, 0
+    return {"elo": elo, "elo_games": elo_games, "elo_fixed": fixed,
+            "elo_fixed_value": fixed_value,
             "uci_name": str(d.get("uci_name") or ""),
             "uci_author": str(d.get("uci_author") or "")}
 
@@ -180,14 +214,22 @@ def save_engine_info(path: str, update: dict):
         all_info[key] = cur
         _save_json_dict(_ENGINE_INFO_FILE, all_info)
 
+def engine_fixed_elo(path: str):
+    """The engine's fixed Elo: set by hand, else the Elo an engine profile
+    limits its engine to, else None."""
+    v = load_engine_info(path)["elo_fixed_value"]
+    return v if v is not None else profile_elo(path)
+
 def engine_elo(path: str):
-    """The Elo set in the engine's info, else the Elo an engine profile limits
-    its engine to, else None (unknown)."""
+    """The engine's known Elo: the fixed one if its Elo is fixed, else its
+    estimate (before any estimate: a profile's UCI_Elo), else None."""
+    if engine_elo_fixed(path):
+        return engine_fixed_elo(path)
     elo = load_engine_info(path)["elo"]
     return elo if elo is not None else profile_elo(path)
 
 def engine_elo_games(path: str) -> int:
-    """Games the engine's known Elo is based on (0 if none recorded)."""
+    """Games the engine's estimate is based on (0 if none recorded)."""
     return load_engine_info(path)["elo_games"]
 
 def engine_elo_fixed(path: str) -> bool:

@@ -4,7 +4,8 @@ import os
 import threading
 from ..profiles import (check_profile_name, delete_profile, load_profile, profile_elo,
                         profile_path, save_profile)
-from ..settings import engine_elo_fixed, load_engine_info, save_engine_info
+from ..settings import (engine_elo_fixed, engine_removable, load_engine_info,
+                        remove_engine_history, save_engine_info)
 
 # Options the profile editor shows as "Limit strength to Elo"
 _STRENGTH = ("UCI_LimitStrength", "UCI_Elo")
@@ -15,7 +16,8 @@ class EngineInfoMixin:
 
     def _open_engine_info(self, path: str, parent=None) -> bool:
         """Show / edit the info of the engine at `path` (an exe or an engine
-        profile). Author and Elo are editable; an empty Elo means unknown.
+        profile). The Elo is fixed (set here) or evaluated (estimated in Elo
+        estimate tournaments; read-only here, can be cleared).
         Profiles can be created, edited and deleted from here. Returns True
         if anything changed (the caller refreshes its engine list)."""
         tk = self._tk
@@ -74,32 +76,87 @@ class EngineInfoMixin:
                FG if info["uci_author"] else DIM)
         r += 1
 
+        # Elo: fixed (a value set here, a reference in Elo estimate
+        # tournaments) or evaluated (the estimate from those tournaments).
+        # The two values are kept apart: one tab each.
         _row(r, "Elo")
-        ef = tk.Frame(win, bg=BG)
-        ef.grid(row=r, column=1, sticky="w", pady=3)
-        elo_e = tk.Entry(ef, width=7, justify="right", **ENTRY)
-        if info["elo"] is not None:
-            elo_e.insert(0, str(info["elo"]))
+        PANEL, EDGE = "#262626", "#4a4a4a"
+        eb = tk.Frame(win, bg=BG)
+        eb.grid(row=r, column=1, sticky="w", pady=3)
+        tabbar = tk.Frame(eb, bg=BG)
+        tabbar.pack(anchor="w")
+        body = tk.Frame(eb, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
+                        padx=12, pady=8)
+        body.pack(anchor="w", fill="x")
+        RO = dict(font=self._font(10), width=7, justify="right", relief="flat",
+                  state="readonly", readonlybackground="#222222", fg="#bbbbbb",
+                  highlightthickness=1, highlightbackground="#3a3a3a")
+
+        # Fixed: the Elo, editable
+        fixed_box = tk.Frame(body, bg=PANEL)
+        elo_e = tk.Entry(fixed_box, width=7, justify="right", **ENTRY)
+        fixed_value = info["elo_fixed_value"]
+        if fixed_value is None:
+            fixed_value = derived_elo
+        if fixed_value is not None:
+            elo_e.insert(0, str(fixed_value))
         elo_e.pack(side="left")
-        tk.Label(ef, text=(f"empty = {derived_elo} (from UCI_Elo)"
-                           if derived_elo is not None else "empty = unknown"),
-                 font=self._font(9), fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
-        r += 1
-        _row(r, "Based on")
-        gf = tk.Frame(win, bg=BG)
-        gf.grid(row=r, column=1, sticky="w", pady=3)
-        games_e = tk.Entry(gf, width=7, justify="right", **ENTRY)
-        games_e.insert(0, str(info["elo_games"]))
-        games_e.pack(side="left")
-        tk.Label(gf, text="games", font=self._font(10), fg=FG, bg=BG
-                 ).pack(side="left", padx=(6, 0))
-        r += 1
-        fixed_var = tk.BooleanVar(value=engine_elo_fixed(path))
-        tk.Checkbutton(win, text="Fix Elo",
-                       variable=fixed_var, font=self._font(9), fg=FG, bg=BG,
-                       selectcolor="#2e2e2e", activebackground=BG,
-                       activeforeground="white", cursor="hand2", justify="left"
-                       ).grid(row=r, column=1, sticky="w")
+
+        # Evaluated: the estimate and its games, read-only; Clear forgets them
+        est = {"elo": info["elo"], "games": info["elo_games"]}
+        eval_box = tk.Frame(body, bg=PANEL)
+        est_var, games_var = tk.StringVar(), tk.StringVar()
+        tk.Entry(eval_box, textvariable=est_var, **RO).pack(side="left")
+        tk.Entry(eval_box, textvariable=games_var, **RO).pack(side="left", padx=(8, 0))
+        tk.Label(eval_box, text="games", font=self._font(9), fg=DIM, bg=PANEL
+                 ).pack(side="left", padx=(4, 0))
+
+        def _show_est():
+            est_var.set("" if est["elo"] is None else str(est["elo"]))
+            games_var.set(str(est["games"]))
+
+        def _clear():
+            est.update(elo=None, games=0)
+            _show_est()
+
+        tk.Button(eval_box, text="Clear", command=_clear, font=self._font(9),
+                  bg="#3a3a3a", fg="#aaaaaa", relief="flat", padx=8, pady=0,
+                  activebackground="#555555", activeforeground="white", cursor="hand2"
+                  ).pack(side="left", padx=(12, 0))
+        _show_est()
+
+        mode = [engine_elo_fixed(path)]   # True = fixed
+        tabs = {}
+
+        def _show_mode():
+            for m, tab in tabs.items():
+                on = m == mode[0]
+                tab.config(text=("● " if on else "○ ") + ("Fixed" if m else "Evaluated"),
+                           bg=PANEL if on else BG, fg="white" if on else DIM,
+                           font=self._font(10, "bold" if on else "normal"),
+                           highlightbackground=EDGE if on else "#333333")
+            fixed_box.pack_forget()
+            eval_box.pack_forget()
+            (fixed_box if mode[0] else eval_box).pack(anchor="w")
+
+        def _on_mode(m):
+            if m == mode[0]:
+                return
+            mode[0] = m
+            # To fixed: start from the estimate, unless an Elo is written
+            if m and not elo_e.get().strip() and est["elo"] is not None:
+                elo_e.insert(0, str(est["elo"]))
+            _show_mode()
+            if m:
+                elo_e.focus_set()
+
+        for m in (True, False):
+            tab = tk.Label(tabbar, text="", padx=12, pady=3, highlightthickness=1,
+                           cursor="hand2")
+            tab.pack(side="left", padx=(0, 2))
+            tab.bind("<Button-1>", lambda e, m=m: _on_mode(m))
+            tabs[m] = tab
+        _show_mode()
         r += 1
 
         msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG)
@@ -109,28 +166,29 @@ class EngineInfoMixin:
         saved = [False]
 
         def _save(event=None):
+            fixed = mode[0]
             txt = elo_e.get().strip()
-            elo = None
+            value = None
             if txt:
                 try:
-                    elo = int(round(float(txt)))
-                    if not self.ELO_MIN <= elo <= self.ELO_MAX:
+                    value = int(round(float(txt)))
+                    if not self.ELO_MIN <= value <= self.ELO_MAX:
                         raise ValueError
                 except ValueError:
-                    msg.config(text=f"Elo must be a number from {self.ELO_MIN} to "
-                                    f"{self.ELO_MAX}, or empty (unknown).")
+                    value = "bad"
+            if value == "bad" or (fixed and value is None):
+                if not fixed:   # an unused, invalid fixed Elo: forget it
+                    value = None
+                else:
+                    msg.config(text=f"Fixed Elo: a number from {self.ELO_MIN} to "
+                                    f"{self.ELO_MAX}.")
                     return
-            try:
-                games = int(games_e.get().strip() or 0)
-                if games < 0:
-                    raise ValueError
-            except ValueError:
-                msg.config(text="Games must be a whole number, 0 or more.")
-                return
-            fixed = fixed_var.get()
             default_fixed = derived_elo is not None
-            save_engine_info(path, {"elo": elo, "elo_games": games,
-                                    "elo_fixed": None if fixed == default_fixed else fixed})
+            save_engine_info(path, {
+                "elo": est["elo"], "elo_games": est["games"],
+                "elo_fixed": None if fixed == default_fixed else fixed,
+                # Equal to the profile's UCI_Elo: keep following it
+                "elo_fixed_value": None if value == derived_elo else value})
             saved[0] = True
             win.destroy()
 
@@ -152,10 +210,18 @@ class EngineInfoMixin:
             tk.Button(pf, text="Delete profile", command=lambda: _then("delete"),
                       **{**SB, "fg": "#ff7755"}).pack(side="left", padx=(8, 0))
         else:
-            tk.Button(pf, text="New profile…", command=lambda: _then("new"), **SB
+            # New profile on a line of its own, above the other buttons
+            npf = tk.Frame(win, bg=BG)
+            npf.grid(row=r, column=0, columnspan=3, sticky="w", pady=(10, 0))
+            tk.Button(npf, text="New profile…", command=lambda: _then("new"), **SB
                       ).pack(side="left")
-            tk.Label(pf, text="the engine with its own options, e.g. a limited Elo",
+            tk.Label(npf, text="the engine with its own options, e.g. a limited Elo",
                      font=self._font(9), fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
+            r += 1
+            pf.grid_configure(row=r)
+            if engine_removable(path):   # off the engine lists (file stays)
+                tk.Button(pf, text="Remove", command=lambda: _then("remove"),
+                          **{**SB, "fg": "#ff7755"}).pack(side="left")
 
         bf = tk.Frame(win, bg=BG)
         bf.grid(row=r, column=2, sticky="e", pady=(10, 0))
@@ -175,7 +241,8 @@ class EngineInfoMixin:
         y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 3
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         win.grab_set()
-        elo_e.focus_set()
+        if mode[0]:
+            elo_e.focus_set()
         win.wait_window()
         changed = saved[0]
         if action[0] == "new":
@@ -189,6 +256,19 @@ class EngineInfoMixin:
                                    parent=parent):
                 delete_profile(path)
                 changed = True
+        elif action[0] == "remove":
+            from tkinter import messagebox
+            if messagebox.askyesno("Remove engine", f"Remove '{name}' from the engine "
+                                   f"lists?\n\nThe engine file is not deleted; add it "
+                                   f"again with Browse / Add engine.", parent=parent):
+                try:
+                    remove_engine_history(path)
+                    self.__dict__.setdefault("_removed_engines", set()).add(
+                        os.path.abspath(path))
+                    changed = True
+                except OSError as e:
+                    messagebox.showerror("Remove engine", f"Could not remove: {e}",
+                                         parent=parent)
         try:   # give the grab back to the dialog we came from
             if parent is not self.root and parent.winfo_exists():
                 parent.grab_set()
