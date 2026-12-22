@@ -1,7 +1,22 @@
-"""⚙ Settings dialog: time control and font size."""
+"""⚙ Settings dialog: time control, font size and data folders."""
 
+import os
+import subprocess
+import sys
 from ..formatting import fmt_duration, parse_duration
+from ..game import GAMES_DIR
+from ..tournament import TOURNAMENTS_DIR
 
+
+def _open_folder(path: str):
+    """Open a folder in the system file manager, creating it if missing."""
+    os.makedirs(path, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(path)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
 
 
 class SettingsDialogMixin:
@@ -109,6 +124,25 @@ class SettingsDialogMixin:
         tk.Label(dfr, text=f"(default {self.FONT_DEFAULT})", font=self._font(9),
                  fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
 
+        tk.Label(win, text="Folders", font=self._font(12, "bold"),
+                 fg="white", bg=BG).grid(row=7, column=0, columnspan=3,
+                                         sticky="w", pady=(14, 6))
+        ffr = tk.Frame(win, bg=BG)
+        ffr.grid(row=8, column=0, columnspan=3, sticky="w")
+
+        def _open(path):
+            try:
+                _open_folder(path)
+            except OSError as e:
+                msg.config(text=f"Could not open {path}: {e}", fg="#ff5533")
+
+        for text, path in (("Game logs", GAMES_DIR), ("Tournaments", TOURNAMENTS_DIR)):
+            tk.Button(ffr, text=f"📁 {text}", font=self._font(9),
+                      bg="#3a3a3a", fg="#cccccc", relief="flat", padx=10, pady=3,
+                      activebackground="#555555", activeforeground="white",
+                      cursor="hand2", command=lambda p=path: _open(p)
+                      ).pack(side="left", padx=(0, 8))
+
         _sync_rows()
 
         def _read(row, what):
@@ -158,7 +192,7 @@ class SettingsDialogMixin:
             win.destroy()
 
         bf = tk.Frame(win, bg=BG)
-        bf.grid(row=7, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        bf.grid(row=9, column=0, columnspan=3, sticky="e", pady=(12, 0))
         tk.Button(bf, text="OK", font=self._font(9),
                   bg="#2a4a00", fg="#88ff44", relief="flat", padx=14, pady=4,
                   activebackground="#3a6a00", activeforeground="#aaff66",
