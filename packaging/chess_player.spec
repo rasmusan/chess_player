@@ -11,12 +11,19 @@
 # when the set of imported modules changes.
 
 import ast
+import importlib.util
 import os
 
 ROOT   = os.path.abspath(os.path.join(SPECPATH, ".."))
 PKG    = os.path.join(ROOT, "chess_player")
 ASSETS = os.path.join(PKG, "assets")
 ICON   = os.path.join(ASSETS, "chess_player.ico")
+
+def _is_module(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:   # e.g. typing.Optional: typing is no package
+        return False
 
 app_files = []      # (dest name, source path, typecode) for COLLECT
 app_imports = set()
@@ -33,7 +40,11 @@ for dirpath, dirnames, filenames in os.walk(PKG):
             if isinstance(node, ast.Import):
                 app_imports.update(n.name for n in node.names)
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                # "from tkinter import filedialog" imports a submodule
                 app_imports.add(node.module)
+                for n in node.names:
+                    if _is_module(f"{node.module}.{n.name}"):
+                        app_imports.add(f"{node.module}.{n.name}")
 app_imports = sorted(m for m in app_imports if m.split(".")[0] != "chess_player")
 
 a = Analysis(
@@ -53,6 +64,25 @@ a = Analysis(
               # redid it (~40 s). Listing it here keeps the cache valid.
               "__main__"],
 )
+
+# Fail the build if a module the app imports was left out (the app's own
+# code isn't analysed, so a miss here would only show when the app runs)
+import zipfile
+_bundled = {name for name, _, _ in a.pure}
+_base = os.path.join(workpath, "base_library.zip")   # stdlib core modules
+if os.path.exists(_base):
+    with zipfile.ZipFile(_base) as _z:
+        for _n in _z.namelist():
+            _n = _n[:-len(".pyc")].replace("/", ".") if _n.endswith(".pyc") else ""
+            _bundled.add(_n[:-len(".__init__")] if _n.endswith(".__init__") else _n)
+_missing = []
+for _m in app_imports:
+    _spec = importlib.util.find_spec(_m) if _is_module(_m) else None
+    if _spec and str(_spec.origin).endswith(".py") and _m not in _bundled:
+        _missing.append(_m)
+if _missing:
+    raise SystemExit(f"Modules missing from the bundle: {', '.join(sorted(_missing))}")
+
 pyz = PYZ(a.pure)
 
 gui_exe = EXE(
