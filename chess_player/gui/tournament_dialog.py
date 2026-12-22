@@ -5,11 +5,12 @@ import os
 from typing import Optional
 from ..formatting import fmt_duration, parse_duration
 from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, engine_elo_games, load_tournament_settings, save_tournament_settings
-from ..tournament import ELO_DEFAULTS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
+from ..tournament import ELO_DEFAULTS, ELO_FORMATS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
 
 # Saved setting holding each format's rounds / matches per engine
-COUNT_KEYS     = {"rr": "rr_rounds", "swiss": "swiss_matches", "elo": "elo_matches"}
-COUNT_DEFAULTS = {"rr": 1, "swiss": 5, "elo": 10}
+COUNT_KEYS     = {"rr": "rr_rounds", "swiss": "swiss_matches", "elo": "elo_matches",
+                  "elo1": "elo1_matches"}
+COUNT_DEFAULTS = {"rr": 1, "swiss": 5, "elo": 10, "elo1": 4}
 
 
 class TournamentDialogMixin:
@@ -54,6 +55,9 @@ class TournamentDialogMixin:
                              elo_settle_games=e.get("settle_games", 0),
                              elo_initial=e["initial"], elo_max_diff=e.get("max_diff", 0),
                              elo_ignore_time=e.get("ignore_time", False))
+                if e.get("subject") in restart["names"]:
+                    saved["elo1_subject"] = restart["engines"][
+                        restart["names"].index(e["subject"])]
         tc = self._settings_get_cb() if self._settings_get_cb else default_time_control()
 
         items = [(disp, path) for disp, path, _ in engine_candidates()]
@@ -295,7 +299,7 @@ class TournamentDialogMixin:
             e.pack(side="left")
             return lbl, e, row
 
-        init_lbl, init_e, _ = _elo_row(
+        init_lbl, init_e, init_row = _elo_row(
             "Start Elo (unknown):", saved.get("elo_initial", ELO_DEFAULTS["initial"]))
         # Max change per game: from "initial" (no games yet) linearly to
         # "settled" (after the settling games)
@@ -350,6 +354,52 @@ class TournamentDialogMixin:
             font=self._font(10), fg=FG, bg=PANEL, selectcolor="#2e2e2e",
             activebackground=PANEL, activeforeground="white", cursor="hand2")
         ignore_time_cb.pack(anchor="w", pady=(6, 0))
+        # Elo Single: the engine to rate (one whose Elo isn't fixed)
+        subj_row = tk.Frame(elo_box, bg=PANEL)
+        tk.Label(subj_row, text="Engine to rate:", width=20, anchor="w", **LBL).pack(side="left")
+        subj_var = tk.StringVar(value="")
+        subj_paths = {}   # menu label -> engine path
+        subj_om = tk.OptionMenu(subj_row, subj_var, "")
+        subj_om.config(font=self._font(10), bg="#2e2e2e", fg="white", relief="flat",
+                       activebackground="#3a3a3a", activeforeground="white",
+                       highlightthickness=0, anchor="w", width=24,
+                       disabledforeground="#777777")
+        subj_om["menu"].config(font=self._font(10), bg="#2e2e2e", fg="white",
+                               activebackground="#3a5a00")
+        subj_om.pack(side="left")
+        subj_want = [saved.get("elo1_subject")]   # path to keep chosen
+
+        def _refresh_subjects():
+            """Offer the selected engines whose Elo isn't fixed (a running
+            tournament: its engine)."""
+            if locked:
+                paths = [p for p in [subj_want[0]] if p]
+            else:
+                paths = [items[k][1] for k in lb.curselection()
+                         if not engine_elo_fixed(items[k][1])]
+            cur = subj_paths.get(subj_var.get())
+            subj_paths.clear()
+            menu = subj_om["menu"]
+            menu.delete(0, "end")
+            used = {}
+            for pth in paths:
+                base = os.path.splitext(os.path.basename(pth))[0]
+                used[base] = used.get(base, 0) + 1
+                label = base if used[base] == 1 else f"{base} #{used[base]}"
+                subj_paths[label] = pth
+                menu.add_command(label=label, command=lambda v=label: _pick_subject(v))
+            by_path = {v: k for k, v in subj_paths.items()}
+            for want in (cur, subj_want[0], *paths):
+                if want in by_path:
+                    subj_var.set(by_path[want])
+                    break
+            else:
+                subj_var.set("(select an engine whose Elo isn't fixed)")
+
+        def _pick_subject(label):
+            subj_var.set(label)
+            subj_want[0] = subj_paths.get(label)
+
         elo_widgets = [init_lbl, init_e, k_lbl, k_e, k_note, k2_e, k2_note,
                        settle_lbl, settle_e, settle_note, diff_lbl, diff_e, diff_note, pref_cv,
                        ignore_time_cb]
@@ -364,10 +414,16 @@ class TournamentDialogMixin:
                            bg=PANEL if on else BG, fg="white" if on else DIM,
                            font=self._font(10, "bold" if on else "normal"),
                            highlightbackground=EDGE if on else "#333333")
-            if fmt == "elo":
+            if fmt in ELO_FORMATS:
                 elo_box.pack(anchor="w")
             else:
                 elo_box.pack_forget()
+            if fmt == "elo1":   # plays everyone: no pairing window
+                subj_row.pack(anchor="w", pady=(6, 0), before=init_row)
+                eo3.pack_forget()
+            else:
+                subj_row.pack_forget()
+                eo3.pack(anchor="w", pady=(6, 0), before=ignore_time_cb)
 
         def _on_fmt(f):
             if locked or f == fmt_var.get():
@@ -394,7 +450,8 @@ class TournamentDialogMixin:
             """(Elo config or None, error message or None). A running
             tournament keeps its engines' start Elos and fixed flags (their
             current Elo may be the estimate written back since)."""
-            if fmt_var.get() != "elo":
+            fmt = fmt_var.get()
+            if fmt not in ELO_FORMATS:
                 return (restart or {}).get("elo") if locked else None, None
             try:
                 init = float(init_e.get().strip())
@@ -426,11 +483,17 @@ class TournamentDialogMixin:
                    "initial": init, "max_diff": md, "ignore_time": ignore_time_var.get()}
             if locked and restart.get("elo"):
                 cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"],
-                           games=restart["elo"].get("games") or {})
+                           games=restart["elo"].get("games") or {},
+                           subject=restart["elo"].get("subject"))
             else:
                 cfg.update(known={n: engine_elo(p) for n, p in zip(names, paths)},
                            games={n: engine_elo_games(p) for n, p in zip(names, paths)},
                            fixed={n: engine_elo_fixed(p) for n, p in zip(names, paths)})
+                if fmt == "elo1":
+                    pth = subj_paths.get(subj_var.get())
+                    if pth not in paths:
+                        return None, "Choose the engine to rate (one whose Elo isn't fixed)."
+                    cfg["subject"] = names[paths.index(pth)]
             return cfg, None
 
         def _save_elo_settings(d: dict) -> dict:
@@ -442,6 +505,9 @@ class TournamentDialogMixin:
                 except ValueError:
                     pass
             out["elo_ignore_time"] = ignore_time_var.get()
+            subject = subj_paths.get(subj_var.get()) or subj_want[0]
+            if subject:
+                out["elo1_subject"] = subject
             return out
 
         msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG)
@@ -450,7 +516,9 @@ class TournamentDialogMixin:
         def _update(*_):
             _draw_icons()   # selection colors in the icon column
             fmt = fmt_var.get()
-            count_lbl.config(text="Rounds:" if fmt == "rr" else "Matches per engine:")
+            count_lbl.config(text={"rr": "Rounds:", "elo1": "Matches per opponent:"}
+                             .get(fmt, "Matches per engine:"))
+            _refresh_subjects()
             n = len(lb.curselection())
             try:
                 c = max(1, int(count_var.get()))
@@ -461,7 +529,8 @@ class TournamentDialogMixin:
                 games_lbl.config(text="= 0 games")
                 return
             def _total(c):
-                return c * n * (n - 1) // 2 if fmt == "rr" else c * (n // 2)
+                return (c * n * (n - 1) // 2 if fmt == "rr" else
+                        c * (n - 1) if fmt == "elo1" else c * (n // 2))
             total = _total(c)
             note = " (with rematches)" if fmt == "swiss" and c > n - 1 + n % 2 else ""
             if locked and c != restart["count"]:
@@ -503,6 +572,10 @@ class TournamentDialogMixin:
                     return
                 chosen = {_norm(p) for p in sel}
                 gone = [k for k, p in enumerate(restart["engines"]) if _norm(p) not in chosen]
+                subject = (restart.get("elo") or {}).get("subject")
+                if any(restart["names"][k] == subject for k in gone):
+                    msg.config(text=f"{subject} is the engine being rated and can't be removed.")
+                    return
                 playing = {_norm(p) for p in restart["playing"]}
                 busy = [restart["names"][k] for k in gone
                         if _norm(restart["engines"][k]) in playing]

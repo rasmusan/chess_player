@@ -116,6 +116,75 @@ class EloPairingTest(unittest.TestCase):
         g = t._games_per_engine()
         self.assertGreaterEqual(min(g), 8)
 
+    def sitters(self, t, rnd=0, hook=None):
+        """Play to the end; per round the engines that sat out."""
+        out = []
+        while t.has_round(rnd):
+            if hook:
+                rnd = hook(t, rnd)
+            pairs = t.pairings(rnd)[0]
+            on = {p for pair in pairs for p in pair}
+            out.append({i for i in range(t.n) if i not in on})
+            for w, b in pairs:
+                t.record(rnd, w, b, "1/2-1/2")
+            rnd += 1
+        return out
+
+    def test_fixed_takes_equal_turns_sitting_out(self):
+        # 4 R + 1 F: someone sits out every round, each in turn
+        t = self.make([1500] * 5, count=10, fixed={4})
+        sat = self.sitters(t)
+        for r in range(len(sat) - 5):
+            self.assertEqual(len(sat[r]), 1, f"round {r}: {sat}")
+            window = set().union(*sat[r:r + 5])
+            self.assertEqual(window, set(range(5)), f"rounds {r}-{r + 4}: {sat}")
+        self.assertEqual(set(self.r_games(t)), {10})
+        self.assertGreaterEqual(t._games_per_engine()[4], 9)
+
+    def test_fixed_does_not_catch_up(self):
+        # An F that missed rounds (added late, or out of rating reach) plays
+        # the next round, then just takes its turns: it never plays more
+        # than 4 rounds in 5
+        def add_late(t, rnd):
+            if rnd == 5 and t.n == 4:
+                t.add_engine("f")
+                t.elo["known"]["f"], t.elo["fixed"]["f"] = 1500.0, True
+                return t.next_round(rnd)
+            return rnd
+
+        def into_reach(t, rnd):
+            if rnd == 5:
+                t.elo["known"]["4"] = 1500.0
+            return rnd
+
+        for elos, hook in (([1500] * 4, add_late), ([1500] * 4 + [3000], into_reach)):
+            t = self.make(elos, count=12, max_diff=200, fixed={4})
+            sat = self.sitters(t, hook=hook)
+            if hook is into_reach:
+                self.assertTrue(all(4 in s for s in sat[:5]))
+            self.assertNotIn(4, sat[5])
+            for r in range(5, len(sat) - 5):
+                self.assertTrue(any(4 in s for s in sat[r:r + 5]), f"round {r}: {sat}")
+            self.assertEqual(set(self.r_games(t)), {12})
+
+    def test_late_engine_with_one_opponent_sits_every_other_round(self):
+        # The late engine's only opponent in range (3) has others to play,
+        # so they don't meet in two rounds in a row (until no one else needs
+        # games)
+        t = self.make([1400, 1400, 1400, 1550], count=8, max_diff=150)
+        for rnd, _ in self.rounds(t):
+            if rnd == 2:
+                break
+        t.add_engine("x")
+        t.elo["known"]["x"] = 1680.0
+        prev = set()
+        for rnd, pairs in self.rounds(t, t.next_round(0)):
+            this = {frozenset(p) for p in pairs}
+            if min(t._games_per_engine()[:3]) < 8:
+                self.assertFalse(this & prev, f"round {rnd}: {pairs}")
+            prev = this
+        self.assertGreaterEqual(t._games_per_engine()[4], 8)
+
     def test_wishes_follow_the_rating_window(self):
         # R engine 0 at 1500; fixed opponents at 1500, 1550 and the limit
         # 1600: weights 1, 3/4, 1/2, so games 4:3:2 (16, 12, 8 of 36)
@@ -143,6 +212,68 @@ class EloPairingTest(unittest.TestCase):
         for rnd, pairs in self.rounds(t):
             self.assertEqual(len(pairs), 1)
         self.assertEqual(rnd, 2)
+
+
+class EloSingleTest(unittest.TestCase):
+    def make(self, n=4, count=2, subject="1"):
+        names = [str(i) for i in range(n)]
+        t = Tournament(names, "elo1", count)
+        t.elo.update(known={"0": 1600.0, "2": 1400.0}, games={},
+                     fixed={"0": True}, subject=subject)
+        return t
+
+    def play(self, t, rnd=0, result="1-0"):
+        while t.has_round(rnd):
+            pairs = t.pairings(rnd)[0]
+            self.assertEqual(len(pairs), 1)
+            for w, b in pairs:
+                t.record(rnd, w, b, result)
+            rnd += 1
+        return rnd
+
+    def test_plays_each_opponent_count_times_alternating_colors(self):
+        t = self.make(n=4, count=3)
+        self.assertEqual(t.total_games, 9)
+        self.assertEqual(self.play(t), 9)
+        per = Counter(g["white"] if g["black"] == 1 else g["black"] for g in t.games)
+        self.assertEqual(per, {0: 3, 2: 3, 3: 3})
+        whites = sum(g["white"] == 1 for g in t.games)
+        self.assertIn(whites, (4, 5))
+        for j in (0, 2, 3):   # colors alternate against each opponent
+            cols = [g["white"] == 1 for g in t.games if j in (g["white"], g["black"])]
+            self.assertTrue(all(a != b for a, b in zip(cols, cols[1:])), cols)
+        # Each opponent once before any twice
+        firsts = [g["white"] if g["black"] == 1 else g["black"] for g in t.games[:3]]
+        self.assertEqual(sorted(firsts), [0, 2, 3])
+
+    def test_only_subject_changes_elo(self):
+        t = self.make()
+        self.assertEqual(t.elo_fixed(), [True, False, True, True])
+        self.play(t)
+        start = t.elo_history()[0]
+        end = t.elo_history()[-1]
+        self.assertEqual([end[i] for i in (0, 2, 3)], [start[i] for i in (0, 2, 3)])
+        self.assertEqual(start[3], 1500.0)   # unknown: the start Elo
+        self.assertNotEqual(end[1], start[1])
+
+    def test_added_opponent_catches_up_and_round_trip(self):
+        t = self.make(n=3, count=2)
+        rnd = 0
+        for _ in range(3):
+            for w, b in t.pairings(rnd)[0]:
+                t.record(rnd, w, b, "1/2-1/2")
+            rnd += 1
+        t.add_engine("x")
+        t.remove_engine(0)   # subject (by name) stays the estimated one
+        self.assertEqual(t.names[t.elo_subject()], "1")
+        rnd = t.next_round(rnd)
+        self.assertEqual(t.pairings(rnd)[0][0].count(t.names.index("x")), 1)
+        t2 = Tournament.from_dict(t.to_dict())
+        self.assertEqual(t2.elo_subject(), t.elo_subject())
+        self.play(t2, rnd)
+        met = t2._meetings()
+        s = t2.elo_subject()
+        self.assertEqual({met.get((min(s, j), max(s, j))) for j in range(t2.n) if j != s}, {2})
 
 
 class ExtendTest(unittest.TestCase):

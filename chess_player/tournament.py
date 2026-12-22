@@ -116,7 +116,8 @@ def check_elo_config(e) -> Optional[dict]:
     (... with `settle_games` or more games; linear in between), "initial",
     "max_diff" (0 = no limit), "known": {name: Elo or None} at the start,
     "games": {name: games its known Elo is based on}, "fixed": {name: bool},
-    "ignore_time": bool (games lost on time don't change ratings)}.
+    "ignore_time": bool (games lost on time don't change ratings),
+    "subject": name of the one estimated engine (Elo Single) or None}.
     Older files have one "k" (no settling) and "fixed_known" (all known Elos
     fixed) instead of "fixed"."""
     if not e:
@@ -134,6 +135,7 @@ def check_elo_config(e) -> Optional[dict]:
         else:
             fixed = {n: bool(e.get("fixed_known")) for n in known}
         ignore_time = bool(e.get("ignore_time", False))
+        subject = None if e.get("subject") is None else str(e["subject"])
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid Elo settings") from None
     if (not (0 < k <= 1000) or not (0 < k_settled <= 1000) or not 0 <= settle <= 100000
@@ -141,7 +143,7 @@ def check_elo_config(e) -> Optional[dict]:
         raise ValueError("invalid Elo settings")
     return {"k": k, "k_settled": k_settled, "settle_games": settle, "initial": init,
             "max_diff": max_diff, "known": known, "games": games, "fixed": fixed,
-            "ignore_time": ignore_time}
+            "ignore_time": ignore_time, "subject": subject}
 
 def elo_k(cfg: dict, games: int) -> float:
     """Max Elo change per game for an engine whose Elo is based on `games`
@@ -153,7 +155,9 @@ def elo_k(cfg: dict, games: int) -> float:
         return k1
     return k0 + (k1 - k0) * games / n
 
-FORMAT_NAMES = {"rr": "Round robin", "swiss": "Swiss", "elo": "Elo estimate"}
+FORMAT_NAMES = {"rr": "Round robin", "swiss": "Swiss", "elo": "Elo All",
+                "elo1": "Elo Single"}
+ELO_FORMATS = ("elo", "elo1")   # formats that estimate Elo
 
 
 class Tournament:
@@ -165,10 +169,14 @@ class Tournament:
                          Each round pairs engines with equal or similar scores
                          who have not met yet, balancing colors. With an odd
                          number of engines one gets a bye worth 1 point.
-    Elo estimate ("elo"): `count` = number of matches per estimated engine;
+    Elo All ("elo"):     `count` = number of matches per estimated engine;
                          see _elo_pairings. Standings are by Elo.
+    Elo Single ("elo1"): one engine (elo["subject"]) plays `count` matches
+                         against each of the others, one game per round; see
+                         _single_pairings. Only its Elo is estimated: the
+                         others count as fixed. Standings are by Elo.
 
-    Engines can be added to and removed from round robin and Elo estimate
+    Engines can be added to and removed from round robin and Elo
     tournaments (add_engine / remove_engine, then restructure): an added
     engine first plays the games it missed; a removed one takes its games
     with it.
@@ -191,30 +199,34 @@ class Tournament:
         # Swiss pairings per round, fixed once made (they depend on results,
         # so a resumed tournament must not recompute a half-played round)
         self._pairings: dict = {}
-        # Elo estimate (None = off; always on for "elo"): see check_elo_config
-        # and elo_history()
+        # Elo estimate (None = off; always on for the Elo formats): see
+        # check_elo_config and elo_history()
         self.elo: Optional[dict] = None
-        if fmt == "elo":
+        if fmt in ELO_FORMATS:
             self.elo = check_elo_config(ELO_DEFAULTS)
         # Round robin schedule: [(pairs, sitting out)] per round
         self._rr: list = self._round_robin_schedule() if fmt == "rr" else []
 
     @property
     def total_rounds(self) -> int:
-        """Rounds in the schedule (Elo estimate: the rounds made so far)."""
+        """Rounds in the schedule (Elo All: the rounds made so far)."""
         if self.fmt == "rr":
             return len(self._rr)
         if self.fmt == "swiss":
             return self.count
+        if self.fmt == "elo1":   # one game per round
+            return max(len(self._pairings), self.total_games)
         return len(self._pairings)
 
     @property
     def total_games(self) -> int:
-        """Games in the whole tournament (Elo estimate: an estimate)."""
+        """Games in the whole tournament (Elo All: an estimate)."""
         if self.fmt == "rr":
             return sum(len(pairs) for pairs, _ in self._rr)
         if self.fmt == "swiss":
             return self.count * (self.n // 2)
+        if self.fmt == "elo1":
+            return len(self.games) + sum(self._single_need().values())
         needy, g, _ = self._elo_need()
         return len(self.games) + (sum(self.count - g[i] for i in needy) + 1) // 2
 
@@ -240,11 +252,11 @@ class Tournament:
                     k = (min(a, b), max(a, b))
                     per_pair[k] = per_pair.get(k, 0) + 1
             return max([1, *per_pair.values(), *self._meetings().values()])
-        if self.fmt == "elo":
+        if self.fmt in ELO_FORMATS:
             return 1
         return started_round + 1
 
-    # ── Adding / removing engines (round robin, Elo estimate) ──
+    # ── Adding / removing engines (round robin, Elo formats) ──
 
     def add_engine(self, name: str, restructure: bool = True):
         """A new engine joins; it first plays the games it missed."""
@@ -286,7 +298,7 @@ class Tournament:
         self.current = None
         if self.fmt == "rr":
             self._rebuild_rr()
-        elif self.fmt == "elo":
+        elif self.fmt in ELO_FORMATS:
             # Keep made rounds up to the first one with unplayed games; that
             # one keeps only its played games, later ones are made again
             for r in sorted(self._pairings):
@@ -341,13 +353,14 @@ class Tournament:
         self._rr = frozen + rest
 
     def has_round(self, rnd: int) -> bool:
-        """True if round `rnd` has (or, for an Elo estimate, will have) games."""
+        """True if round `rnd` has (or, for an Elo format, will have) games."""
         if self.fmt == "rr":
             return rnd < len(self._rr)
         if self.fmt == "swiss":
             return rnd < self.count
-        return rnd < len(self._pairings) or (rnd == len(self._pairings)
-                                             and bool(self._elo_need()[0]))
+        need = (any(self._single_need().values()) if self.fmt == "elo1"
+                else bool(self._elo_need()[0]))
+        return rnd < len(self._pairings) or (rnd == len(self._pairings) and need)
 
     def next_round(self, rnd: int) -> int:
         """The round to continue with after restructure() (swiss: `rnd`)."""
@@ -404,7 +417,7 @@ class Tournament:
                 t._rr.append((pairs, None if bye is None else int(bye)))
         for e in d.get("events", []):
             rnd = int(e["round"])
-            if rnd < 0 or (t.fmt != "elo" and rnd >= t.total_rounds):
+            if rnd < 0 or (t.fmt not in ELO_FORMATS and rnd >= t.total_rounds):
                 raise ValueError(f"round out of range: {rnd}")
             if e["type"] == "bye":
                 if int(e["player"]) not in idx:
@@ -428,8 +441,18 @@ class Tournament:
 
     # ── Elo estimate ──
 
+    def elo_subject(self) -> Optional[int]:
+        """Elo Single: index of the estimated engine (None if not found)."""
+        name = (self.elo or {}).get("subject")
+        return self.names.index(name) if self.fmt == "elo1" and name in self.names else None
+
     def elo_fixed(self) -> list:
-        """Per engine: True if its Elo is known and fixed (not estimated)."""
+        """Per engine: True if its Elo is known and fixed (not estimated).
+        Elo Single: all but the estimated engine (an unknown Elo stays at
+        the start Elo)."""
+        if self.fmt == "elo1":
+            s = self.elo_subject()
+            return [i != s for i in range(self.n)]
         e = self.elo or {}
         known, fixed = e.get("known") or {}, e.get("fixed") or {}
         return [bool(fixed.get(n)) and known.get(n) is not None for n in self.names]
@@ -541,7 +564,7 @@ class Tournament:
             rows.append({"idx": i, "name": name, "games": w + d + l,
                          "wins": w, "draws": d, "losses": l,
                          "points": self.score(i), "sb": self.sb(i)})
-        if self.fmt == "elo":   # ranked by Elo estimate
+        if self.fmt in ELO_FORMATS:   # ranked by Elo estimate
             elo = self.elo_history()[-1]
             rows.sort(key=lambda r: (-elo[r["idx"]], r["idx"]))
             for k, r in enumerate(rows):
@@ -567,8 +590,10 @@ class Tournament:
             pairs, bye = self._rr[rnd]
             return list(pairs), bye
         if rnd not in self._pairings:
-            made = self._elo_pairings(rnd) if self.fmt == "elo" else self._swiss_pairings(rnd)
-            if not made[0] and self.fmt == "elo":
+            made = (self._elo_pairings(rnd) if self.fmt == "elo" else
+                    self._single_pairings(rnd) if self.fmt == "elo1" else
+                    self._swiss_pairings(rnd))
+            if not made[0] and self.fmt in ELO_FORMATS:
                 return [], None
             self._pairings[rnd] = made
         pairs, bye = self._pairings[rnd]
@@ -703,28 +728,37 @@ class Tournament:
         return {q: w[q] / total * n_next - m[q] for q in opp}
 
     def _elo_pairings(self, rnd: int) -> Tuple[list, None]:
-        """Pairings of an Elo estimate round. Estimated engines (R) keep the
-        same number of games: the R with the fewest games must play (one
-        that fell behind, e.g. added late, catches up, even in rounds of a
-        single game); R one game ahead fill the round, but only when every R
-        that must play does (so they never differ by more than one game). R
-        further ahead play only as the opponents of R that must play. Fixed
-        engines (F) play every round, as opponents of R; how many games they
-        have played doesn't matter, and two F never meet.
-        Opponents are within max_diff (by the current estimate). An R wants
-        its games shared out over the engines in its window by elo_weight
-        (equal ratings preferred, half as much at the limit); an F has no
-        wishes. Tries many orders and keeps the best: first every R that must
-        play, then no pair from the previous round again, then most games,
-        then the R's wishes."""
-        needy, g, ok = self._elo_need()
-        if not needy:
+        """Pairings of an Elo estimate round. R = estimated engine, F = fixed
+        Elo. Every R plays every round as long as it needs games, F play as
+        the opponents of R (two F never meet) and need no number of games.
+        Tries many pairings and keeps the best by, in order:
+          1. no pair from the previous round again (unless neither of the
+             two has anyone else to play);
+          2. R stay within one game of each other: an R may get two or more
+             games ahead of the lowest R only by playing an R behind it. An R
+             that fell behind (added late, or long out of rating reach)
+             catches up at once, the others waiting. An R that can't play
+             this round without a pair from rule 1 sits out, and the others
+             play on;
+          3. as many games as possible;
+          4. as few extra games as possible for R that have their games;
+          5. equal turns at sitting out, for R and F alike: whoever has played
+             the longest since last sitting out sits. This goes by rounds,
+             not games, so an F that missed rounds (added late, out of
+             reach) plays the next one but doesn't catch up. Which F sits
+             doesn't matter (F don't care), so all F count as the one that
+             sat out longest ago;
+          6. the R's wishes: games shared out over the engines in its window
+             by elo_weight (equal ratings preferred, half as much at the
+             limit); F have no wishes.
+        Opponents are within max_diff (by the current estimate)."""
+        needy_l, g, ok = self._elo_need()
+        if not needy_l:
             return [], None
+        needy = set(needy_l)
         fixed = self.elo_fixed()
         ratings = self.elo_history()[-1]
         lvl = min(g[i] for i in needy)
-        must = {i for i in needy if g[i] == lvl}
-        may = {i for i in needy if g[i] == lvl + 1}
         met = self._meetings()
         wants = {p: self._elo_wants(p, ok, ratings, met)
                  for p in range(self.n) if not fixed[p]}
@@ -732,61 +766,130 @@ class Tournament:
         def want(p, q):   # how much the pair wants this game
             return wants.get(p, {}).get(q, 0.0) + wants.get(q, {}).get(p, 0.0)
 
+        # Who may play whom: an R that needs games against anyone in range;
+        # others (F, R with all their games) only against such an R
+        partners = {i: set() for i in range(self.n)}
+        for i in range(self.n):
+            for j in ok[i]:
+                if i in needy or j in needy:
+                    partners[i].add(j)
+                    partners[j].add(i)
+
         prev = {frozenset(p) for p in self._pairings.get(rnd - 1, ([], None))[0]}
         prev |= {frozenset((e["white"], e["black"])) for e in self.games
                  if e["round"] == rnd - 1}
 
-        def tier(q):   # opponents for an R that must play, best first
-            if q in must:
-                return 0
-            if fixed[q]:
-                return 0 if strategy % 3 else -1   # some tries: F first
-            return 1 if q in may else 2
+        allow_repeats = False
+
+        def repeat(p, q):
+            return (not allow_repeats and frozenset((p, q)) in prev
+                    and not (len(partners[p]) == 1 and len(partners[q]) == 1))
+
+        # Last round each engine sat out (-1: never)
+        played: dict = {}
+        for r, (pairs, _) in self._pairings.items():
+            played.setdefault(r, set()).update(x for pq in pairs for x in pq)
+        for e in self.games:
+            played.setdefault(e["round"], set()).update((e["white"], e["black"]))
+        last_sit = [-1] * self.n
+        for i in range(self.n):
+            for r in range(rnd - 1, -1, -1):
+                if i not in played.get(r, ()):
+                    last_sit[i] = r
+                    break
+        turn_f = [i for i in range(self.n) if fixed[i] and partners[i]]
+        f_turn = min((last_sit[i] for i in turn_f), default=-1)
+        in_turns = needy | set(turn_f)
+
+        def key(pairs):   # smaller is better
+            on = {x for pq in pairs for x in pq}
+            opp = {}
+            for p, q in pairs:
+                opp[p], opp[q] = q, p
+            after = {i: g[i] + (i in on) for i in needy}
+            low = min((after[i] for i in can_play if i in after), default=0)
+            ahead = sum(1 for i in needy if i in on and after[i] > low + 1
+                        and not (opp[i] in needy and g[opp[i]] < g[i]))
+            extra = sum(1 for x in on if x not in needy and not fixed[x])
+            sits = sorted((f_turn if fixed[i] else last_sit[i]
+                           for i in in_turns if i not in on), reverse=True)
+            return (sum(repeat(p, q) for p, q in pairs), ahead, -len(pairs), extra,
+                    sits, -sum(want(p, q) for p, q in pairs))
 
         rng = random.Random()
+        starters = sorted(in_turns)
         best, best_key = [], None
-        for t in range(300):
-            strategy = t % 6   # 0-2: avoid last round's pairs; 3-5: don't care
-            avoid = prev if strategy < 3 else set()
+        for t in range(600):
+            if t == 300:
+                if best:
+                    break
+                # Only pairs from the previous round left: allow them
+                allow_repeats = True
+            if t in (0, 300):
+                can_play = {i for i in needy
+                            if any(not repeat(i, q) for q in partners[i])}
+            if t % 2:
+                order = sorted(starters, key=lambda i: rng.random())
+            else:   # those behind first
+                order = sorted(starters, key=lambda i: (lvl + 1 if fixed[i] else g[i])
+                               + rng.random() * 2)
             free, pairs = set(range(self.n)), []
-
-            def cands(p, allowed):
-                return [q for q in ok[p] if q in free and q in allowed]
-
-            def take(p, q):
-                free.difference_update((p, q))
-                pairs.append((p, q))
-
-            # 1. R that must play, those with the fewest options first
-            for p in sorted(must, key=lambda i: (len(ok[i]), rng.random())):
-                if p not in free:
+            for p in order:
+                if p not in free or rng.random() < 0.08:
                     continue
-                c = cands(p, free)
+                c = [q for q in partners[p] if q in free]
                 if not c:
                     continue
-                q = min(c, key=lambda q: (frozenset((p, q)) in avoid, tier(q),
-                                          g[q] if tier(q) == 2 else 0,
-                                          -want(p, q) - rng.random() * 0.5))
-                take(p, q)
-            n_must = sum(1 for p in must if p not in free)
-            # 2. Fill the round with R one game ahead and F, if every R that
-            # must play does
-            if n_must == len(must):
-                fill = {i for i in may | {j for j in range(self.n) if fixed[j]} if i in free}
-                for p in sorted(fill, key=lambda i: rng.random()):
-                    if p not in free:
-                        continue
-                    c = cands(p, fill)
-                    if not c:
-                        continue
-                    q = min(c, key=lambda q: (frozenset((p, q)) in avoid,
-                                              -want(p, q) - rng.random() * 0.5))
-                    take(p, q)
-            repeats = sum(frozenset(pq) in prev for pq in pairs)
-            key = (n_must, -repeats, len(pairs), sum(want(p, q) for p, q in pairs))
-            if best_key is None or key > best_key:
-                best, best_key = pairs, key
+                q = min(c, key=lambda q: (repeat(p, q),
+                                          (g[q] - lvl if q in needy else
+                                           0.5 if fixed[q] else 3)
+                                          - 0.5 * want(p, q) + rng.random() * 2))
+                free.difference_update((p, q))
+                pairs.append((p, q))
+            # Drop games that make the pairing worse (e.g. R running ahead)
+            k = key(pairs)
+            dropped = True
+            while dropped:
+                dropped = False
+                for pq in list(pairs):
+                    rest = [x for x in pairs if x != pq]
+                    kr = key(rest)
+                    if kr < k:
+                        pairs, k, dropped = rest, kr, True
+            if best_key is None or k < best_key:
+                best, best_key = pairs, k
         return [self._assign_colors(a, b, rnd) for a, b in best], None
+
+    def _single_need(self) -> dict:
+        """Elo Single: opponent -> games it still has to play against the
+        estimated engine."""
+        s = self.elo_subject()
+        if s is None:
+            return {}
+        met = self._meetings()
+        return {j: max(0, self.count - met.get((min(s, j), max(s, j)), 0))
+                for j in range(self.n) if j != s}
+
+    def _single_pairings(self, rnd: int) -> Tuple[list, None]:
+        """Elo Single: the estimated engine plays the opponent it has met the
+        fewest times (one added late catches up), the one met longest ago
+        first. Colors alternate per opponent, starting White and Black in
+        turn down the list of opponents."""
+        need = self._single_need()
+        if not any(need.values()):
+            return [], None
+        s = self.elo_subject()
+        met = self._meetings()
+        last = {}
+        for e in self.games:
+            for a, b in ((e["white"], e["black"]), (e["black"], e["white"])):
+                if a == s:
+                    last[b] = e["round"]
+        opps = [j for j in range(self.n) if j != s]
+        j = min((j for j in opps if need[j]),
+                key=lambda j: (met.get((min(s, j), max(s, j)), 0), last.get(j, -1), j))
+        k = met.get((min(s, j), max(s, j)), 0) + opps.index(j)
+        return [(s, j) if k % 2 == 0 else (j, s)], None
 
     def _pair_rec(self, order: list, met: dict, limit: int) -> Optional[list]:
         if not order:

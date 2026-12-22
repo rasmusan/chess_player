@@ -13,7 +13,7 @@ from .gui.board import load_piece_sprites
 from .gui.splash import SplashWindow
 from .gui.window import ChessGUI
 from .settings import default_time_control, engine_elo, engine_elo_fixed, engine_elo_games, load_last_engines, load_time_settings, save_engine_history, save_last_engines, save_engine_info, save_time_settings, write_json_atomic
-from .tournament import FORMAT_NAMES, Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
+from .tournament import ELO_FORMATS, FORMAT_NAMES, Tournament, check_elo_config, named_save_path, new_autosave_path, tournament_name, CURRENT_TOURNAMENT_FILE, FINISHED_TOURNAMENT_FILE, TOURNAMENT_STATE_VERSION, load_tournament_file, remove_current_tournament
 
 
 def run_gui(args):
@@ -277,7 +277,7 @@ def run_gui(args):
             # Engines of a game that is in progress (paused) can't be removed
             cur = t.current if ctl["in_game"] else None
             return {"fresh": fresh, "done": bool(tour.get("done")),
-                    "engines_editable": t.fmt in ("rr", "elo"),
+                    "engines_editable": t.fmt in ("rr", *ELO_FORMATS),
                     "games": games,
                     "playing": [st["engines"][i]["path"] for i in cur[1:]] if cur else [],
                     "format": t.fmt, "count": t.count,
@@ -289,7 +289,7 @@ def run_gui(args):
 
     def edit_tournament(ch: dict):
         """Main thread: change rounds / matches, auto-pause, engine loading,
-        Elo settings and (round robin, Elo estimate) the engines of the
+        Elo settings and (round robin, Elo formats) the engines of the
         running tournament ({"count", "auto_pause", "load_two", "elo",
         "engines": [path, ...]}). A changed schedule is planned anew; while
         a game is in progress (paused), after that game."""
@@ -320,7 +320,7 @@ def run_gui(args):
                 t.set_count(max(int(ch["count"]), t.min_count(ctl["round"])),
                             restructure=False)
                 replan = True
-            if ch.get("engines") is not None and t.fmt in ("rr", "elo"):
+            if ch.get("engines") is not None and t.fmt in ("rr", *ELO_FORMATS):
                 replan |= change_engines(tour, ctl, t, ch["engines"])
             if replan:
                 if ctl["in_game"]:
@@ -466,8 +466,12 @@ def run_gui(args):
         fmt_name = FORMAT_NAMES[tourney.fmt]
 
         def result_text(final_snap: dict) -> str:
-            """Who won; for an Elo estimate, the highest estimated engine."""
+            """Who won; for an Elo format, the highest estimated engine."""
             rows = final_snap["rows"]
+            if tourney.fmt == "elo1":
+                est = [r for r in rows if not r["elo_fixed"]]
+                return (f"estimate: {est[0]['name']} ({est[0]['elo']})"
+                        if est and est[0]["games"] else "no games played")
             if tourney.fmt == "elo":
                 est = [r for r in rows if r["games"] and not r["elo_fixed"]]
                 return (f"highest estimate: {est[0]['name']} ({est[0]['elo']})"
@@ -478,7 +482,7 @@ def run_gui(args):
             """Elo estimate: write each estimated engine's Elo, and the games
             it is now based on, to its engine info, so it is its known Elo
             from now on (fixed engines keep theirs)."""
-            if tourney.fmt != "elo":
+            if tourney.fmt not in ELO_FORMATS:
                 return
             with lock:
                 ratings = tourney.elo_history()[-1]
