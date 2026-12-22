@@ -5,7 +5,7 @@ import os
 from typing import Optional
 from ..formatting import fmt_duration, parse_duration
 from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, engine_elo_games, load_tournament_settings, save_tournament_settings
-from ..tournament import ELO_DEFAULTS, ELO_FORMATS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
+from ..tournament import ELO_DEFAULTS, ELO_EDGE_WEIGHT, ELO_FORMATS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
 
 # Saved setting holding each format's rounds / matches per engine
 COUNT_KEYS     = {"rr": "rr_rounds", "swiss": "swiss_matches", "elo": "elo_matches",
@@ -55,6 +55,7 @@ class TournamentDialogMixin:
                              elo_settle_games=e.get("settle_games", 0),
                              elo_initial=e["initial"], elo_max_diff=e.get("max_diff", 0),
                              elo_ignore_time=e.get("ignore_time", False))
+                saved["elo1_fix_others"] = e.get("fix_others", True)
                 if e.get("subject") in restart["names"]:
                     saved["elo1_subject"] = restart["engines"][
                         restart["names"].index(e["subject"])]
@@ -322,7 +323,7 @@ class TournamentDialogMixin:
         diff_note = tk.Label(eo3, text="0 = no limit", font=self._font(9), fg=DIM, bg=PANEL)
         diff_note.pack(side="left", padx=(10, 0))
         # How much an engine wants opponents across its window: most at an
-        # equal rating, half at ±max ΔElo (flat without a limit)
+        # equal rating, ELO_EDGE_WEIGHT at ±max ΔElo (flat without a limit)
         s = self._scale
         pw, ph = round(64 * s), round(22 * s)
         pref_cv = tk.Canvas(eo3, width=pw, height=ph, bg=PANEL, highlightthickness=0)
@@ -336,8 +337,8 @@ class TournamentDialogMixin:
             except ValueError:
                 limited = False
             x0, x1, base, top = 2, pw - 2, ph - 3, 3
-            half = base - (base - top) / 2
-            edge = half if limited else top
+            low = base - (base - top) * ELO_EDGE_WEIGHT
+            edge = low if limited else top
             c.create_polygon(x0, base, x0, edge, (x0 + x1) / 2, top, x1, edge, x1, base,
                              fill="#2e4a66", outline="#6fa8dc")
             c.create_line(x0 - 2, base, x1 + 2, base, fill="#777777")
@@ -400,9 +401,17 @@ class TournamentDialogMixin:
             subj_var.set(label)
             subj_want[0] = subj_paths.get(label)
 
+        # Elo Single: keep the others' Elo (on), or fix / estimate each as in
+        # Elo All by its own Fixed setting (off)
+        fix_others_var = tk.BooleanVar(value=bool(saved.get("elo1_fix_others", True)))
+        fix_others_cb = tk.Checkbutton(
+            elo_box, text="Fix Elo of others", variable=fix_others_var,
+            font=self._font(10), fg=FG, bg=PANEL, selectcolor="#2e2e2e",
+            activebackground=PANEL, activeforeground="white", cursor="hand2")
+
         elo_widgets = [init_lbl, init_e, k_lbl, k_e, k_note, k2_e, k2_note,
                        settle_lbl, settle_e, settle_note, diff_lbl, diff_e, diff_note, pref_cv,
-                       ignore_time_cb]
+                       ignore_time_cb, fix_others_cb]
 
         tabs = {}
 
@@ -420,9 +429,11 @@ class TournamentDialogMixin:
                 elo_box.pack_forget()
             if fmt == "elo1":   # plays everyone: no pairing window
                 subj_row.pack(anchor="w", pady=(6, 0), before=init_row)
+                fix_others_cb.pack(anchor="w", pady=(4, 0), before=init_row)
                 eo3.pack_forget()
             else:
                 subj_row.pack_forget()
+                fix_others_cb.pack_forget()
                 eo3.pack(anchor="w", pady=(6, 0), before=ignore_time_cb)
 
         def _on_fmt(f):
@@ -480,7 +491,8 @@ class TournamentDialogMixin:
             except ValueError:
                 return None, f"Invalid pairing max ΔElo: {diff_e.get()!r}"
             cfg = {"k": ks[0], "k_settled": ks[1], "settle_games": settle,
-                   "initial": init, "max_diff": md, "ignore_time": ignore_time_var.get()}
+                   "initial": init, "max_diff": md, "ignore_time": ignore_time_var.get(),
+                   "fix_others": fix_others_var.get()}
             if locked and restart.get("elo"):
                 cfg.update(known=restart["elo"]["known"], fixed=restart["elo"]["fixed"],
                            games=restart["elo"].get("games") or {},
@@ -505,6 +517,7 @@ class TournamentDialogMixin:
                 except ValueError:
                     pass
             out["elo_ignore_time"] = ignore_time_var.get()
+            out["elo1_fix_others"] = fix_others_var.get()
             subject = subj_paths.get(subj_var.get()) or subj_want[0]
             if subject:
                 out["elo1_subject"] = subject

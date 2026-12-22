@@ -177,7 +177,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         the resulting window size as the minimum: the window can only grow."""
         self.root.update_idletasks()
         ph = self._bf.winfo_reqheight() + self._wf.winfo_reqheight()
-        self._content.config(width=8 * self.SQ + self._gw_min() + self._tw(),
+        self._content.config(width=8 * self.SQ + self._gw_min() + self._ew() + self._tw(),
                              height=8 * self.SQ + ph)
         self.root.update_idletasks()
         self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
@@ -188,14 +188,16 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         if W < 50 or H < 50:
             return
         ph = self._bf.winfo_reqheight() + self._wf.winfo_reqheight()
-        tw = self._tw()
-        bs = max(8 * 16, min(H - ph, W - tw - self._gw_min()))
-        gw = max(1, W - tw - bs)
+        tw, ew = self._tw(), self._ew()
+        bs = max(8 * 16, min(H - ph, W - tw - ew - self._gw_min()))
+        gw = max(1, W - tw - ew - bs)
         top = max(0, (H - ph - bs) // 2)
         self._left.place(x=0, y=top, width=bs, height=bs + ph)
         self._right.place(x=bs, y=0, width=gw, height=H)
+        if ew:
+            self._ecol.place(x=bs + gw, y=0, width=ew, height=H)
         if tw:
-            self._tpanel.place(x=bs + gw, y=0, width=tw, height=H)
+            self._tpanel.place(x=bs + gw + ew, y=0, width=tw, height=H)
         else:
             self._tpanel.place_forget()
 
@@ -501,7 +503,9 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
                               bg=self.GBG, highlightthickness=0)
         self._gcv.pack(fill="both", expand=True)
         self._gcv.bind("<Configure>", lambda e: self._draw_graph())
-        self._bind_graph_hover()
+        self._bind_graph_hover(self._gcv)
+        # The Elo graph's own column (when moved there), right of the graphs
+        self._build_elo_column(content)
 
         # ── Bottom bars, packed bottom-up: buttons, status ──
         bf = tk.Frame(r, bg="#222222", pady=6, padx=10)

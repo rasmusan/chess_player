@@ -1,10 +1,11 @@
 """Graph panel next to the board: eval / depth / nodes per move, and the
-tournament's Elo estimate per round."""
+tournament's Elo estimate per round (below the others, or in a column of its
+own right of them)."""
 
 from typing import Optional
 from ..formatting import fmt_count
 from ..game import GRAPH_METRICS
-from ..settings import save_gui_settings
+from ..settings import load_gui_settings, save_gui_settings
 
 
 
@@ -43,9 +44,70 @@ class GraphMixin:
     def _elo_graph_on(self) -> bool:
         return "elo" in self._graph_sel and bool(getattr(self, "_t_elo_data", None))
 
-    def _bind_graph_hover(self):
-        self._gcv.bind("<Motion>", self._elo_hover)
-        self._gcv.bind("<Leave>", lambda e: (self._gcv.delete("hover"), self._hide_tip()))
+    def _bind_graph_hover(self, c):
+        c.bind("<Motion>", self._elo_hover)
+        c.bind("<Leave>", lambda e: (c.delete("hover"), self._hide_tip()))
+        # ⇥ / ⇤ in the Elo graph's title: own column / back below the others
+        c.tag_bind("elo_move", "<Button-1>", lambda e: self._toggle_elo_column())
+        c.tag_bind("elo_move", "<Enter>", lambda e: c.config(cursor="hand2"))
+        c.tag_bind("elo_move", "<Leave>", lambda e: c.config(cursor=""))
+
+    # ── Elo graph column ──
+    # Optionally the Elo graph gets a column of its own, right of the other
+    # graphs, at full height. The window grows by the column's width when it
+    # appears (and shrinks when it goes), so the other graphs keep theirs.
+
+    def _build_elo_column(self, parent):
+        tk = self._tk
+        self._elo_column = bool(load_gui_settings().get("elo_graph_column", False))
+        self._elo_col_shown = False
+        self._ecol = tk.Frame(parent, bg=self.GBG)
+        self._ecv = tk.Canvas(self._ecol, width=self.GW, bg=self.GBG, highlightthickness=0)
+        self._ecv.pack(fill="both", expand=True)
+        self._ecv.bind("<Configure>", lambda e: self._draw_elo_column())
+        self._bind_graph_hover(self._ecv)
+
+    def _ew(self) -> int:
+        """Width of the Elo graph column (0 when not shown)."""
+        return self._gw_min() if getattr(self, "_elo_col_shown", False) else 0
+
+    def _toggle_elo_column(self):
+        self._elo_column = not self._elo_column
+        save_gui_settings({"elo_graph_column": self._elo_column})
+        self._hide_tip()
+        self._draw_graph()
+
+    def _sync_elo_column(self):
+        """Show the Elo column while the Elo graph is on and placed there."""
+        if not hasattr(self, "_ecol"):
+            return
+        on = self._elo_column and self._elo_graph_on()
+        if on == self._elo_col_shown:
+            return
+        self.root.update_idletasks()
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        zoomed = self.root.state() == "zoomed"
+        delta = self._gw_min() if on else -self._ew()
+        self._elo_col_shown = on
+        self._update_min_size()
+        if w > 1 and not zoomed:   # keep the other columns' widths
+            self.root.geometry(f"{max(1, w + delta)}x{h}")
+        if not on:
+            self._ecol.place_forget()
+            self._ecv.delete("all")
+        self._layout()
+
+    def _draw_elo_column(self):
+        c = self._ecv
+        c.delete("all")
+        if not self._elo_col_shown:
+            return
+        W, H = c.winfo_width(), c.winfo_height()
+        if W < 50 or H < 50:
+            return
+        # Line the card up with the graph cards (below their "Show:" bar)
+        top = self._gcv.winfo_y()
+        self._plot_elo(top, H - top, c, W)
 
     def _style_graph_btns(self):
         for m, b in self._graph_btns.items():
@@ -56,7 +118,7 @@ class GraphMixin:
     def _toggle_graph_metric(self, metric: str):
         if metric in self._graph_sel:
             shown = [m for m in GRAPH_METRICS if m in self._graph_sel]
-            if self._elo_graph_on():
+            if self._elo_graph_on() and not self._elo_col_shown:
                 shown.append("elo")
             if shown == [metric]:
                 return   # keep at least one graph
@@ -79,6 +141,7 @@ class GraphMixin:
         """
         if hist is not None:
             self._graph_hist = hist
+        self._sync_elo_column()
         c = self._gcv
         W = c.winfo_width()
         H = c.winfo_height()
@@ -91,7 +154,7 @@ class GraphMixin:
 
         self._elo_geom = None
         metrics = [m for m in GRAPH_METRICS if m in self._graph_sel]
-        elo = self._elo_graph_on()
+        elo = self._elo_graph_on() and not self._elo_col_shown
         if not metrics and not elo:
             metrics = ["eval"]
         cards = metrics + (["elo"] if elo else [])   # Elo always lowest
@@ -103,6 +166,8 @@ class GraphMixin:
                 continue
             w_vals, b_vals = self._graph_hist.get(m, ([], []))
             self._plot_metric(m, j * (sec + GAP), sec, w_vals, b_vals)
+        if getattr(self, "_elo_col_shown", False):
+            self._draw_elo_column()
 
     def _plot_metric(self, metric: str, top: float, height: float,
                      w_vals: list, b_vals: list):
@@ -218,12 +283,14 @@ class GraphMixin:
 
     # ── Elo graph (tournament with Elo estimate) ──
 
-    def _plot_elo(self, top: float, height: float):
-        """Elo after each round (x) per engine, as a card like the others.
-        No legend: hovering shows each engine's line style (_elo_hover)."""
-        c, e = self._gcv, self._t_elo_data
+    def _plot_elo(self, top: float, height: float, c=None, W=None):
+        """Elo after each round (x) per engine, as a card like the others, on
+        canvas `c` (default: the graph column) `W` wide. No legend: hovering
+        shows each engine's line style (_elo_hover)."""
+        in_column = c is not None
+        c, e = c or self._gcv, self._t_elo_data
         k = self._scale
-        W = self._gw_now
+        W = W or self._gw_now
         INSET = 6
         f = self._font(9)
         lh = f.metrics("linespace")
@@ -232,6 +299,10 @@ class GraphMixin:
                            fill=self.GCARD, outline="#3a3a3a")
         c.create_text(INSET + 8, top + 12 * k, text="Elo estimate (per round)",
                       fill="#bbbbbb", font=self._font(9, "bold"), anchor="w")
+        # Move the graph: to a column of its own (⇥) or back below the others (⇤)
+        c.create_text(W - INSET - 8, top + 12 * k, text="⇤" if in_column else "⇥",
+                      fill="#999999", font=self._font(11, family="Segoe UI Symbol"),
+                      anchor="e", tags="elo_move")
 
         ML, MR, MT = round(50 * k), 16, round(26 * k)
         MB = lh + 6   # x labels
@@ -243,8 +314,11 @@ class GraphMixin:
         if hi - lo < 50:
             mid = (hi + lo) / 2
             lo, hi = mid - 25, mid + 25
+        # Grid lines about 2.2 text lines apart, but at least two of them in a
+        # short graph
+        gap = min(2.2 * lh, ph / 2.5)
         step = next((s for s in (10, 20, 25, 50, 100, 200, 250, 500, 1000)
-                     if ph * s / (hi - lo) >= 16 * k), 2000)
+                     if ph * s / (hi - lo) >= gap), 2000)
         lo = (lo // step) * step
         hi = -(-hi // step) * step
         R = len(hist) - 1   # rounds played
@@ -255,7 +329,7 @@ class GraphMixin:
         def gy(v):
             return y0 + ph * (1 - (v - lo) / (hi - lo))
 
-        self._elo_geom = (ML, y0, pw, ph, R, gx, gy)
+        self._elo_geom = (c, ML, y0, pw, ph, R, gx, gy)
         v = lo
         while v <= hi + 1e-9:
             yy = gy(v)
@@ -281,13 +355,13 @@ class GraphMixin:
     def _elo_hover(self, event):
         """Crosshair at the nearest round of the Elo graph, with all ratings
         in a tooltip."""
-        c, e = self._gcv, getattr(self, "_t_elo_data", None)
+        c, e = event.widget, getattr(self, "_t_elo_data", None)
         c.delete("hover")
         geom = getattr(self, "_elo_geom", None)
-        if not e or not geom:
+        if not e or not geom or geom[0] is not c:
             self._hide_tip()
             return
-        ML, y0, pw, ph, R, gx, gy = geom
+        _, ML, y0, pw, ph, R, gx, gy = geom
         if not (ML - 4 <= event.x <= ML + pw + 4 and y0 - 4 <= event.y <= y0 + ph + 4):
             self._hide_tip()
             return

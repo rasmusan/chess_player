@@ -472,8 +472,8 @@ def run_gui(args):
         def result_text(final_snap: dict) -> str:
             """Who won; for an Elo format, the highest estimated engine."""
             rows = final_snap["rows"]
-            if tourney.fmt == "elo1":
-                est = [r for r in rows if not r["elo_fixed"]]
+            if tourney.fmt == "elo1":   # the engine being rated
+                est = [r for r in rows if r["name"] == (tourney.elo or {}).get("subject")]
                 return (f"estimate: {est[0]['name']} ({est[0]['elo']})"
                         if est and est[0]["games"] else "no games played")
             if tourney.fmt == "elo":

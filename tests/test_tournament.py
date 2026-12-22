@@ -186,15 +186,18 @@ class EloPairingTest(unittest.TestCase):
         self.assertGreaterEqual(t._games_per_engine()[4], 8)
 
     def test_wishes_follow_the_rating_window(self):
-        # R engine 0 at 1500; fixed opponents at 1500, 1550 and the limit
-        # 1600: weights 1, 3/4, 1/2, so games 4:3:2 (16, 12, 8 of 36)
-        t = self.make([1500, 1500, 1550, 1600], count=36, max_diff=100, fixed={1, 2, 3})
+        # R engine 0 at 1500; fixed opponents at 1500, 1500, 1550 and the
+        # limit 1600: weights 1, 1, 0.55, 0.1 (a tenth at the limit), so 53
+        # games share out as 20, 20, 11, 2. (With fewer opponents no one can
+        # get more than every other game: no back-to-back rematches.)
+        t = self.make([1500, 1500, 1500, 1550, 1600], count=53, max_diff=100,
+                      fixed={1, 2, 3, 4})
         for _ in self.rounds(t):
             pass
         met = t._meetings()
-        got = [met.get((0, q), 0) for q in (1, 2, 3)]
-        self.assertEqual(sum(got), 36)
-        for n, want in zip(got, (16, 12, 8)):
+        got = [met.get((0, q), 0) for q in (1, 2, 3, 4)]
+        self.assertEqual(sum(got), 53)
+        for n, want in zip(got, (20, 20, 11, 2)):
             self.assertLessEqual(abs(n - want), 1, got)
 
     def test_ignore_games_lost_on_time(self):
@@ -255,6 +258,20 @@ class EloSingleTest(unittest.TestCase):
         self.assertEqual([end[i] for i in (0, 2, 3)], [start[i] for i in (0, 2, 3)])
         self.assertEqual(start[3], 1500.0)   # unknown: the start Elo
         self.assertNotEqual(end[1], start[1])
+
+    def test_others_estimated_unless_fixed_when_not_fix_others(self):
+        # "0" has a fixed Elo of its own, "2" and "3" not
+        t = self.make()
+        t.elo["fix_others"] = False
+        self.assertEqual(t.elo_fixed(), [True, False, False, False])
+        self.play(t)
+        start, end = t.elo_history()[0], t.elo_history()[-1]
+        self.assertEqual(end[0], start[0])
+        self.assertTrue(all(end[i] != start[i] for i in (1, 2, 3)))
+        # Saved and loaded with the tournament
+        t2 = Tournament.from_dict(t.to_dict())
+        self.assertFalse(t2.elo["fix_others"])
+        self.assertEqual(t2.elo_fixed(), t.elo_fixed())
 
     def test_added_opponent_catches_up_and_round_trip(self):
         t = self.make(n=3, count=2)

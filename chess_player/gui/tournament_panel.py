@@ -288,14 +288,18 @@ class TournamentPanelMixin:
             self._t_elo_data = elo
             self._draw_graph()
 
-        # Results, newest first
+        # Results, newest last. Follow the newest (scrolled to the bottom)
+        # unless the user scrolled up: then keep showing the same lines, until
+        # they scroll back down to the bottom.
         t = self._t_results
+        follow = t.yview()[1] >= 0.999
+        top_line = t.index("@0,0")
         t.config(state="normal")
         t.delete("1.0", "end")
         self._clear_name_tips(t)
         if not snap["results"]:
             t.insert("end", "No games finished yet", "dim")
-        for k, e in enumerate(snap["results"]):
+        for k, e in enumerate(reversed(snap["results"])):
             if k:
                 t.insert("end", "\n")
             t.insert("end", f"R{e['round']:<3}", "dim")
@@ -313,7 +317,11 @@ class TournamentPanelMixin:
             t.insert("end", " ")
             t.insert("end", e["reason"], "dim")
         t.config(state="disabled")
-        t.yview_moveto(0.0)
+        if follow:
+            t.yview_moveto(1.0)
+            t.after_idle(lambda: t.yview_moveto(1.0))   # after a resize of the panel
+        else:
+            t.yview(top_line)
         res_w = max(map(f_txt.measure, t.get("1.0", "end-1c").splitlines()), default=0)
         self._fit_panel_width(tab + f_txt.measure(hdr_rest + ("*" if elo else "")), res_w)
 
@@ -380,17 +388,21 @@ class TournamentPanelMixin:
         W = max([8] + [len(e["black"] if e.get("white") == name else e.get("white", ""))
                        for e in games if e["type"] == "game"])
         W = min(W, 24)
-        hdr = f"{'Rnd':<4} {'Col':<4} {'Opponent':<{W}} {'Result':<7} {'Reason':<10}"
+        # Rnd · Col · Opponent · (Opp Elo) · Result · Reason · (Elo before · ± · after)
+        hdr = f"{'Rnd':<4} {'Col':<4} {'Opponent':<{W}}"
         if elo:
-            hdr += f" {'Opp Elo':>7} {'Elo ±':>7} {'Elo':>5}"
+            hdr += f" {'Opp Elo':>7}"
+        hdr += f"  {'Result':<7} {'Reason':<10}"
+        if elo:
+            hdr += f" {'Elo bef':>7} {'+/-':>7} {'After':>6}"
         t.insert("end", hdr, "hdr")
         if not games:
             t.insert("end", "\nNo games finished yet", "dim")
         for e in games:
             t.insert("end", f"\n{'R' + str(e['round']):<4} ")
             if e["type"] == "bye":
-                t.insert("end", f"{'':<4} {'—':<{W}} ", "dim")
-                t.insert("end", f"{'bye':<7} {'+1 point':<10}", "dim")
+                t.insert("end", f"{'':<4} {'—':<{W}}" + (f" {'':>7}" if elo else ""), "dim")
+                t.insert("end", f"  {'bye':<7} {'+1 point':<10}", "dim")
                 continue
             white = e["white"] == name
             opp = e["black"] if white else e["white"]
@@ -402,18 +414,24 @@ class TournamentPanelMixin:
                 txt, tag = "Won", "win"
             else:
                 txt, tag = "Lost", "loss"
-            t.insert("end", f"{'W' if white else 'B':<4} {opp:<{W}} ")
-            t.insert("end", f"{txt:<7}", tag)
-            t.insert("end", f" {e['reason']:<10}", "dim")
+            ch = None
             if elo and e.get("elo"):
                 dw, db, rw, rb = e["elo"]
-                d, mine, theirs = (dw, rw, rb) if white else (db, rb, rw)
-                t.insert("end", f" {theirs:>7.0f} ")
+                ch = (dw, rw, rb) if white else (db, rb, rw)   # (±, mine, theirs)
+            t.insert("end", f"{'W' if white else 'B':<4} {opp:<{W}}")
+            if elo:
+                t.insert("end", f" {ch[2]:>7.0f}" if ch else f" {'':>7}")
+            t.insert("end", "  ")
+            t.insert("end", f"{txt:<7}", tag)
+            t.insert("end", f" {e['reason']:<10}", "dim")
+            if ch:
+                d, mine, _ = ch
+                t.insert("end", f" {mine:>7.0f} ")
                 if abs(d) < 0.05:
                     t.insert("end", f"{'0':>7}", "dim")
                 else:
                     t.insert("end", f"{d:>+7.1f}", "up" if d > 0 else "down")
-                t.insert("end", f" {mine + d:>5.0f}")
+                t.insert("end", f" {mine + d:>6.0f}")
             elif elo:   # a loss on time, ignored for the Elo
                 t.insert("end", f" {'':>7} {'ignored':>7}", "dim")
         cur = snap.get("current")
@@ -424,7 +442,7 @@ class TournamentPanelMixin:
         t.config(state="disabled", width=len(hdr) + 1)
         if elo:
             tk.Label(win, text="Opp Elo: the opponent's rating before the game · "
-                               "Elo: this engine's rating after it",
+                               "Elo bef / After: this engine's rating before and after it",
                      font=self._font(8), fg="#777777", bg=BG, anchor="w"
                      ).pack(fill="x", pady=(6, 0))
         tk.Button(win, text="Close", font=self._font(9), bg="#3a3a3a", fg="#aaaaaa",

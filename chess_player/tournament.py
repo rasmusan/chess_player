@@ -117,7 +117,9 @@ def check_elo_config(e) -> Optional[dict]:
     "max_diff" (0 = no limit), "known": {name: Elo or None} at the start,
     "games": {name: games its known Elo is based on}, "fixed": {name: bool},
     "ignore_time": bool (games lost on time don't change ratings),
-    "subject": name of the one estimated engine (Elo Single) or None}.
+    "subject": name of the one estimated engine (Elo Single) or None,
+    "fix_others": bool (Elo Single: the others' Elo stays fixed; else each
+    is fixed or estimated as in Elo All)}.
     Older files have one "k" (no settling) and "fixed_known" (all known Elos
     fixed) instead of "fixed"."""
     if not e:
@@ -136,6 +138,7 @@ def check_elo_config(e) -> Optional[dict]:
             fixed = {n: bool(e.get("fixed_known")) for n in known}
         ignore_time = bool(e.get("ignore_time", False))
         subject = None if e.get("subject") is None else str(e["subject"])
+        fix_others = bool(e.get("fix_others", True))
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid Elo settings") from None
     if (not (0 < k <= 1000) or not (0 < k_settled <= 1000) or not 0 <= settle <= 100000
@@ -143,7 +146,7 @@ def check_elo_config(e) -> Optional[dict]:
         raise ValueError("invalid Elo settings")
     return {"k": k, "k_settled": k_settled, "settle_games": settle, "initial": init,
             "max_diff": max_diff, "known": known, "games": games, "fixed": fixed,
-            "ignore_time": ignore_time, "subject": subject}
+            "ignore_time": ignore_time, "subject": subject, "fix_others": fix_others}
 
 def elo_k(cfg: dict, games: int) -> float:
     """Max Elo change per game for an engine whose Elo is based on `games`
@@ -158,6 +161,9 @@ def elo_k(cfg: dict, games: int) -> float:
 FORMAT_NAMES = {"rr": "Round robin", "swiss": "Swiss", "elo": "Elo All",
                 "elo1": "Elo Single"}
 ELO_FORMATS = ("elo", "elo1")   # formats that estimate Elo
+# Elo All with a pairing window: how much an engine wants an opponent at the
+# window's edge (max_diff away), relative to an equally rated one (1)
+ELO_EDGE_WEIGHT = 0.1
 
 
 class Tournament:
@@ -173,8 +179,10 @@ class Tournament:
                          see _elo_pairings. Standings are by Elo.
     Elo Single ("elo1"): one engine (elo["subject"]) plays `count` matches
                          against each of the others, one game per round; see
-                         _single_pairings. Only its Elo is estimated: the
-                         others count as fixed. Standings are by Elo.
+                         _single_pairings. Its Elo is estimated; the others
+                         count as fixed (elo["fix_others"], the default) or
+                         are fixed / estimated as in Elo All. Standings are
+                         by Elo.
 
     Engines can be added to and removed from round robin and Elo
     tournaments (add_engine / remove_engine, then restructure): an added
@@ -449,13 +457,16 @@ class Tournament:
     def elo_fixed(self) -> list:
         """Per engine: True if its Elo is known and fixed (not estimated).
         Elo Single: all but the estimated engine (an unknown Elo stays at
-        the start Elo)."""
-        if self.fmt == "elo1":
-            s = self.elo_subject()
-            return [i != s for i in range(self.n)]
+        the start Elo), unless "fix_others" is off."""
         e = self.elo or {}
         known, fixed = e.get("known") or {}, e.get("fixed") or {}
-        return [bool(fixed.get(n)) and known.get(n) is not None for n in self.names]
+        own = [bool(fixed.get(n)) and known.get(n) is not None for n in self.names]
+        if self.fmt == "elo1":
+            s = self.elo_subject()
+            fix_others = e.get("fix_others", True)
+            return [False if i == s else (True if fix_others else own[i])
+                    for i in range(self.n)]
+        return own
 
     def elo_start_games(self) -> list:
         """Per engine: games its start Elo is based on (0 if unknown)."""
@@ -709,10 +720,10 @@ class Tournament:
 
     def elo_weight(self, diff: float) -> float:
         """How much an engine wants to meet one rated `diff` away: 1 for an
-        equal rating, falling linearly to 1/2 at max_diff (all 1 without a
-        limit)."""
+        equal rating, falling linearly to ELO_EDGE_WEIGHT at max_diff (all 1
+        without a limit)."""
         md = float((self.elo or {}).get("max_diff") or 0)
-        return 1.0 if md <= 0 else 1.0 - 0.5 * min(1.0, abs(diff) / md)
+        return 1.0 if md <= 0 else 1.0 - (1.0 - ELO_EDGE_WEIGHT) * min(1.0, abs(diff) / md)
 
     def _elo_wants(self, p: int, ok: dict, ratings: list, met: dict) -> dict:
         """Estimated engine p: opponent -> how many games p is short against
@@ -749,7 +760,7 @@ class Tournament:
              doesn't matter (F don't care), so all F count as the one that
              sat out longest ago;
           6. the R's wishes: games shared out over the engines in its window
-             by elo_weight (equal ratings preferred, half as much at the
+             by elo_weight (equal ratings preferred, a tenth as much at the
              limit); F have no wishes.
         Opponents are within max_diff (by the current estimate)."""
         needy_l, g, ok = self._elo_need()
