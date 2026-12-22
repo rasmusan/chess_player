@@ -460,6 +460,7 @@ class TournamentPanelMixin:
     def enter_tournament_mode(self, paused: bool = False, name: str = "Tournament"):
         """Switch buttons to tournament behaviour and start running (or wait
         for ▶ if `paused`). Main thread."""
+        self._exit_review()
         self._tournament_running = True
         self.set_tournament_title(name)
         self._tournament_done = False

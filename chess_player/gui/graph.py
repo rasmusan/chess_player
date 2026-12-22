@@ -191,7 +191,10 @@ class GraphMixin:
 
         if not vals and n >= 2:
             # Moves have been played, but the engines never reported this value
-            c.create_text(ML + pw / 2, y0 + ph / 2, text="no data from engines",
+            # (a game log keeps only the evals)
+            from_file = bool(getattr(self, "_review", None) and self._review.get("path"))
+            c.create_text(ML + pw / 2, y0 + ph / 2,
+                          text="not in the game log" if from_file else "no data from engines",
                           fill="#666", font=self._font(9))
 
         for series, color in ((w_vals, self.C_W), (b_vals, self.C_B)):
@@ -205,6 +208,13 @@ class GraphMixin:
             elif len(pts) == 1:
                 x, y = gx(pts[0][0]), gy(pts[0][1])
                 c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
+
+        # Stepping through a game: where it is (a click jumps, see review.py)
+        self._metric_geom = (ML, pw, n)
+        mark = self._review_marker() if hasattr(self, "_review_marker") else None
+        if mark is not None and mark < n:
+            x = gx(mark)
+            c.create_line(x, y0, x, y0 + ph, fill="#ffaa00", dash=(3, 2))
 
     # ── Elo graph (tournament with Elo estimate) ──
 

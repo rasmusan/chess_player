@@ -15,6 +15,7 @@ from .engine_picker import EnginePickerMixin
 from ..game import GRAPH_METRICS
 from .graph import GraphMixin
 from .log_window import LogWindowMixin
+from .review import ReviewMixin
 from .settings_dialog import SettingsDialogMixin
 from .tournament_dialog import TournamentDialogMixin
 from .tournament_panel import TournamentPanelMixin
@@ -23,7 +24,7 @@ from ..paths import RESOURCE_DIR
 
 
 class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, EngineInfoMixin,
-               LogWindowMixin, TournamentPanelMixin, TournamentDialogMixin):
+               LogWindowMixin, TournamentPanelMixin, TournamentDialogMixin, ReviewMixin):
     SQ      = 68          # board square size (px)
     GW      = 250         # eval graph panel width (px)
     LIGHT   = "#F0D9B5"
@@ -255,6 +256,8 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
     # ── Action button (Stop / Swap-colors) ──
 
     def _update_action_btn(self):
+        if hasattr(self, "_open_game_btn"):
+            self._update_open_game_btn()
         if self._tournament_running and self._tournament_done:
             self._action_btn.config(text="✓", fg="#88ff44", activeforeground="#aaff66")
         elif self._tournament_running or (self._game_started and not self._game_over):
@@ -564,7 +567,9 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             relief="flat", padx=10, pady=4, cursor="hand2",
             command=self._open_tournament_dialog,
         )
-        self._tourn_btn.pack(side="left", fill="y", padx=(0, 12))
+        self._tourn_btn.pack(side="left", fill="y", padx=(0, 4))
+        # 📂 (open a game log) and, while stepping through a game, the step buttons
+        self._build_review_controls(bf, self._tourn_btn)
 
         # Log buttons — right side (pack Black first so it lands rightmost)
         self._log_btn_b = tk.Button(
@@ -589,6 +594,8 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
     # ── Play / Pause ──
 
     def _on_play_pause(self):
+        if self._review and not self._game_over:
+            self._exit_review()   # a game log was shown: back to the game
         if self._game_over and not self._tournament_running:
             self._on_restart()
             return
@@ -646,6 +653,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
 
     def reset(self):
         """Reset GUI state for a new game. Call from main thread."""
+        self._exit_review()
         self._think_start  = None
         self._game_over    = False
         self._game_started = False

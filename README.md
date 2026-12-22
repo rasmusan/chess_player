@@ -48,6 +48,8 @@ python -m chess_player
 
 **Playing.** ▶ starts or pauses the game and ■ stops it. When no game is running, that button becomes ⇆ and swaps colors. The panel of the side to move is highlighted, and next to each clock are the opponent's pieces that player is up (the net difference per piece type). **☰** opens an engine's log window, with its UCI traffic and options.
 
+**Stepping through a game.** When a game has finished, step through it with ← / → (Home / End for the start and the end), the step buttons (⏮ ◀ ▶ ⏭) in the button bar, the mouse wheel over the board, or a click on a graph. The board, the clocks and a marker on the graphs follow. **📂** opens a saved game (a PGN from the game logs, see *Where files are kept*) and steps through it the same way, with its players, clocks and evals; ▶ (or picking an engine) goes back to your own game.
+
 **Graphs.** The panel next to the board shows *Eval*, *Depth* and/or *Nodes* per move. Toggle them at the top of the panel.
 
 **Settings (⚙).** Time and increment, the same for both engines or different per engine, and the font size.

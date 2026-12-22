@@ -105,6 +105,10 @@ def run_gui(args):
 
         def run():
             state["result"], state["pgn"] = game.run()
+            if state["result"] != "*" and not stop.is_set():
+                # Finished: it can be stepped through until the next game
+                pgn = state["pgn"]
+                gui.update(call=lambda: gui.start_review(pgn))
             if game.crashed_engine is not None:
                 replace_crashed_engine(game.crashed_engine)
             if game.failed_engine is not None:
