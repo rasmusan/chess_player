@@ -751,17 +751,22 @@ class Tournament:
              catches up at once, the others waiting. An R that can't play
              this round without a pair from rule 1 sits out, and the others
              play on;
-          3. as many games as possible;
+          3. as many R playing as possible. An F game counts only where the
+             F takes the seat of an R sitting out in turn (rule 5); else F
+             games count for nothing, so two R meeting is as good as each
+             playing an F;
           4. as few extra games as possible for R that have their games;
-          5. equal turns at sitting out, for R and F alike: whoever has played
-             the longest since last sitting out sits. This goes by rounds,
-             not games, so an F that missed rounds (added late, out of
-             reach) plays the next one but doesn't catch up. Which F sits
-             doesn't matter (F don't care), so all F count as the one that
-             sat out longest ago;
+          5. equal turns at sitting out, for R and F alike, when someone must
+             sit: whoever has played the longest since last sitting out
+             sits. This goes by rounds, not games, so an F that missed
+             rounds (added late, out of reach) plays the next one but
+             doesn't catch up. Which F sits doesn't matter (F don't care),
+             so all F count as the one that sat out longest ago, and F
+             sitting out beyond that (as when two R meet) costs nothing;
           6. the R's wishes: games shared out over the engines in its window
              by elo_weight (equal ratings preferred, a tenth as much at the
-             limit); F have no wishes.
+             limit); F have no wishes. So two R rated alike meet often, even
+             if F in their window then sit out.
         Opponents are within max_diff (by the current estimate)."""
         needy_l, g, ok = self._elo_need()
         if not needy_l:
@@ -809,8 +814,9 @@ class Tournament:
                     last_sit[i] = r
                     break
         turn_f = [i for i in range(self.n) if fixed[i] and partners[i]]
-        f_turn = min((last_sit[i] for i in turn_f), default=-1)
         in_turns = needy | set(turn_f)
+        f_turn = min((last_sit[i] for i in turn_f), default=-1)
+        n_turn_sit = 0   # how many of in_turns sit out at the least (set below)
 
         def key(pairs):   # smaller is better
             on = {x for pq in pairs for x in pq}
@@ -821,24 +827,25 @@ class Tournament:
             low = min((after[i] for i in can_play if i in after), default=0)
             ahead = sum(1 for i in needy if i in on and after[i] > low + 1
                         and not (opp[i] in needy and g[opp[i]] < g[i]))
+            # Rule 3: R that could play but sit out, less those whose seat
+            # went to an F taking its turn; other F games count for nothing
+            r_sit = [i for i in can_play if i not in on]
+            f_on = sum(1 for x in on if fixed[x])
+            short = max(0, len(r_sit) - f_on)
             extra = sum(1 for x in on if x not in needy and not fixed[x])
-            sits = sorted((f_turn if fixed[i] else last_sit[i]
-                           for i in in_turns if i not in on), reverse=True)
-            return (sum(repeat(p, q) for p, q in pairs), ahead, -len(pairs), extra,
+            # Rule 5: the sitters, F counted only as far as they take turns
+            # with R (up to the fewest that must sit); more F sitting is free
+            f_sit = sum(1 for i in turn_f if i not in on)
+            sits = sorted([last_sit[i] for i in needy if i not in on] +
+                          [f_turn] * min(f_sit, max(0, n_turn_sit - len(r_sit))),
+                          reverse=True)
+            return (sum(repeat(p, q) for p, q in pairs), ahead, short, extra,
                     sits, -sum(want(p, q) for p, q in pairs))
 
         rng = random.Random()
         starters = sorted(in_turns)
-        best, best_key = [], None
-        for t in range(600):
-            if t == 300:
-                if best:
-                    break
-                # Only pairs from the previous round left: allow them
-                allow_repeats = True
-            if t in (0, 300):
-                can_play = {i for i in needy
-                            if any(not repeat(i, q) for q in partners[i])}
+
+        def candidate(t):
             if t % 2:
                 order = sorted(starters, key=lambda i: rng.random())
             else:   # those behind first
@@ -857,18 +864,31 @@ class Tournament:
                                           - 0.5 * want(p, q) + rng.random() * 2))
                 free.difference_update((p, q))
                 pairs.append((p, q))
-            # Drop games that make the pairing worse (e.g. R running ahead)
-            k = key(pairs)
-            dropped = True
-            while dropped:
-                dropped = False
-                for pq in list(pairs):
-                    rest = [x for x in pairs if x != pq]
-                    kr = key(rest)
-                    if kr < k:
-                        pairs, k, dropped = rest, kr, True
-            if best_key is None or k < best_key:
-                best, best_key = pairs, k
+            return pairs
+
+        best, best_key = [], None
+        for allow_repeats in (False, True):   # repeats only if nothing else
+            can_play = {i for i in needy
+                        if any(not repeat(i, q) for q in partners[i])}
+            cands = [candidate(t) for t in range(300)]
+            n_turn_sit = len(in_turns) - max(
+                (len(in_turns & {x for pq in c for x in pq}) for c in cands
+                 if not any(repeat(p, q) for p, q in c)), default=0)
+            for pairs in cands:
+                # Drop games that make the pairing worse (e.g. R running ahead)
+                k = key(pairs)
+                dropped = True
+                while dropped:
+                    dropped = False
+                    for pq in list(pairs):
+                        rest = [x for x in pairs if x != pq]
+                        kr = key(rest)
+                        if kr < k:
+                            pairs, k, dropped = rest, kr, True
+                if best_key is None or k < best_key:
+                    best, best_key = pairs, k
+            if best:
+                break
         return [self._assign_colors(a, b, rnd) for a, b in best], None
 
     def _single_need(self) -> dict:

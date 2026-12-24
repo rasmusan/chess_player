@@ -88,15 +88,27 @@ class EloPairingTest(unittest.TestCase):
             if max(g) < 7:
                 self.assertEqual(len(pairs), 2, f"round {rnd}: {pairs}")
 
-    def test_fixed_play_every_round_never_each_other(self):
+    def test_fixed_never_each_other_estimated_every_round(self):
         t = self.make([1500] * 6, count=4, fixed={4, 5})
         for rnd, pairs in self.rounds(t):
             self.assertFalse(any({a, b} == {4, 5} for a, b in pairs))
-            if rnd < 4:
-                self.assertEqual(len(pairs), 3, f"round {rnd}: {pairs}")
+            if rnd < 4:   # every R plays every round (F need not)
+                on = {x for pq in pairs for x in pq}
+                self.assertTrue({0, 1, 2, 3} <= on, f"round {rnd}: {pairs}")
             g = self.r_games(t)
             self.assertLessEqual(max(g) - min(g), 1)
         self.assertEqual(set(self.r_games(t)), {4})
+
+    def test_estimated_meet_though_fixed_then_sit(self):
+        # Two R rated alike whose window also holds two F: F need no games,
+        # so the R meet each other often, the F sitting out then
+        t = self.make([2400, 2420, 2380, 2700], count=20, max_diff=400, fixed={2, 3})
+        met = 0
+        for rnd, pairs in self.rounds(t):
+            self.assertEqual({x for pq in pairs for x in pq} & {0, 1}, {0, 1},
+                             f"round {rnd}: {pairs}")
+            met += any({a, b} == {0, 1} for a, b in pairs)
+        self.assertGreaterEqual(met, 5)
 
     def test_late_engine_catches_up_alone(self):
         t = self.make([1500] * 4, count=8)
