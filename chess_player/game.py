@@ -19,6 +19,22 @@ if TYPE_CHECKING:
 GRAPH_METRICS = ("eval", "depth", "nodes")
 
 
+def game_outcome(board: chess.Board) -> Optional[chess.Outcome]:
+    """How the game on `board` has ended, or None. Threefold repetition and
+    the fifty-move rule end it once the position has really occurred three
+    times / fifty moves have really been made. (python-chess's claim_draw=True
+    also counts a draw the side to move could only claim with its next move,
+    ending games before the repetition or the 100th half-move happened.)"""
+    outcome = board.outcome()
+    if outcome:
+        return outcome
+    if board.is_repetition(3):
+        return chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
+    if board.is_fifty_moves():
+        return chess.Outcome(chess.Termination.FIFTY_MOVES, None)
+    return None
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Game records — every finished game is saved as a PGN file in games/
 # ──────────────────────────────────────────────────────────────────────────────
@@ -202,7 +218,7 @@ class Game:
         result   = "*"
         move_num = 1
 
-        while not self.board.is_game_over(claim_draw=True):
+        while not game_outcome(self.board):
             if self.stop_event.is_set():
                 result = "*"
                 break
@@ -342,8 +358,8 @@ class Game:
 
         # ── Natural game-over ──
         if result == "*" and not self.stop_event.is_set():
-            result  = self.board.result(claim_draw=True)
-            outcome = self.board.outcome(claim_draw=True)
+            outcome = game_outcome(self.board)
+            result  = outcome.result() if outcome else "*"
             reason  = outcome.termination.name.replace("_", " ").title() if outcome else "draw"
             self.reason = reason.lower()
             verdict = (f"{self.white.name} wins" if result == "1-0" else
