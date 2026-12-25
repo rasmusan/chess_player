@@ -285,7 +285,8 @@ class TournamentPanelMixin:
         t.config(state="disabled")
         self._fit_table_height(len(rows) + 1)
         if elo:
-            self._t_elo_data = elo
+            # with the engines now playing (white, black), marked in the graph
+            self._t_elo_data = dict(elo, playing=snap["current"])
             self._draw_graph()
 
         # Results, newest last. Follow the newest (scrolled to the bottom)

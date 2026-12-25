@@ -289,7 +289,8 @@ class GraphMixin:
         shows each engine's line style (_elo_hover). An engine that continued
         from its saved Elo when the tournament was resumed (rated elsewhere
         meanwhile) steps up or down at the start of that round, marked with
-        a ring."""
+        a ring. The engines now playing get a white or black dot (their
+        color) on their line at the right edge."""
         in_column = c is not None
         c, e = c or self._gcv, self._t_elo_data
         k = self._scale
@@ -363,6 +364,20 @@ class GraphMixin:
             else:
                 c.create_oval(pts[0] - 4, pts[1] - 4, pts[0] + 4, pts[1] + 4,
                               fill=color, outline="")
+
+        # The current game: a dot of each player's color at the right edge, on
+        # its line (side by side if the two are about level)
+        playing = e.get("playing")
+        if playing:
+            rd = max(3, round(4 * k))
+            idx = {n: i for i, n in enumerate(names)}
+            dots = [(idx[n], fill, edge) for n, fill, edge in
+                    zip(playing, ("#ffffff", "#000000"), ("#000000", "#ffffff")) if n in idx]
+            ys = [gy(hist[R][i]) for i, _, _ in dots]
+            apart = len(ys) < 2 or abs(ys[0] - ys[1]) >= 2 * rd + 1
+            for j, ((i, fill, edge), y) in enumerate(zip(dots, ys)):
+                x = gx(R) + (0 if apart else (2 * j - 1) * (rd + 1))
+                c.create_oval(x - rd, y - rd, x + rd, y + rd, fill=fill, outline=edge)
 
     def _elo_hover(self, event):
         """Crosshair at the nearest round of the Elo graph, with all ratings
