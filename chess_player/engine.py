@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from typing import Optional, Tuple
-from .profiles import load_profile
+from .profiles import limit_go_args, load_profile
 
 
 # Don't flash a console window for each engine process on Windows
@@ -54,6 +54,8 @@ class UCIEngine:
         self._q = queue.Queue()
         # An engine profile (see profiles.py) runs its exe with its options
         profile = load_profile(self.path)
+        # A profile's search limit replaces the clock in 'go' (see profiles.py)
+        self.go_limit = limit_go_args(profile["limit"]) if profile else None
         abs_path = os.path.abspath(profile["exe"] if profile else self.path)
         if profile and not os.path.isfile(abs_path):
             raise RuntimeError(f"{self.name}: engine not found: {abs_path}")
@@ -168,7 +170,10 @@ class UCIEngine:
         moves = " ".join(m.uci() for m in board.move_stack)
         pos = f"position startpos moves {moves}" if moves else "position startpos"
         self._send(pos)
-        self._send(f"go wtime {wtime_ms} btime {btime_ms} winc {winc_ms} binc {binc_ms}")
+        if getattr(self, "go_limit", None):
+            self._send(f"go {self.go_limit}")
+        else:
+            self._send(f"go wtime {wtime_ms} btime {btime_ms} winc {winc_ms} binc {binc_ms}")
 
         self.last_score = None
         self.last_depth = None

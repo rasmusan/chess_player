@@ -2,8 +2,8 @@
 
 import os
 import threading
-from ..profiles import (check_profile_name, delete_profile, load_profile, profile_elo,
-                        profile_path, save_profile)
+from ..profiles import (LIMIT_KINDS, check_profile_name, delete_profile, load_profile,
+                        profile_elo, profile_path, save_profile)
 from ..settings import (engine_elo_fixed, engine_removable, load_engine_info,
                         remove_engine_history, save_engine_info)
 
@@ -352,6 +352,34 @@ class EngineInfoMixin:
                  ).grid(row=1, column=0, sticky="w", padx=(0, 12), pady=3)
         tk.Label(top, text=os.path.abspath(exe), font=self._font(10), fg=FG, bg=BG,
                  anchor="w").grid(row=1, column=1, sticky="w", pady=3)
+        # Search limit: instead of the clock, the engine searches to a fixed
+        # depth / number of nodes / time per move (moves at once, weaker)
+        tk.Label(top, text="Search limit", font=self._font(10), fg=DIM, bg=BG
+                 ).grid(row=2, column=0, sticky="w", padx=(0, 12), pady=3)
+        lf = tk.Frame(top, bg=BG)
+        lf.grid(row=2, column=1, sticky="w", pady=3)
+        NONE = "None (the clock)"
+        labels = {k: lab for k, (lab, _) in LIMIT_KINDS.items()}
+        old_limit = prof.get("limit") if prof else None
+        limit_var = tk.StringVar(value=labels[old_limit["kind"]] if old_limit else NONE)
+        lom = tk.OptionMenu(lf, limit_var, NONE, *labels.values())
+        lom.config(font=self._font(9), bg="#2a2a2a", fg=FG, relief="flat",
+                   activebackground="#3a3a3a", activeforeground=FG, highlightthickness=0)
+        lom["menu"].config(bg="#2a2a2a", fg=FG, font=self._font(9))
+        lom.pack(side="left")
+        limit_e = tk.Entry(lf, width=8, justify="right", **ENTRY)
+        limit_e.insert(0, str(old_limit["value"]) if old_limit else "")
+        limit_e.pack(side="left", padx=(6, 6))
+        limit_unit = tk.Label(lf, text="", font=self._font(9), fg=DIM, bg=BG)
+        limit_unit.pack(side="left")
+
+        def _limit_shown(*_):
+            kind = next((k for k, lab in labels.items() if lab == limit_var.get()), None)
+            limit_e.config(state="normal" if kind else "disabled")
+            limit_unit.config(text=LIMIT_KINDS[kind][1] + " — moves at once, ignores the clock"
+                              if kind else "")
+        limit_var.trace_add("write", _limit_shown)
+        _limit_shown()
 
         body = tk.Frame(win, bg=BG)
         body.pack(fill="both", expand=True, pady=(8, 0))
@@ -505,8 +533,20 @@ class EngineInfoMixin:
                 val = get()
                 if str(val) != str(defaults[n]):
                     options[n] = val
+            limit = None
+            kind = next((k for k, (lab, _) in LIMIT_KINDS.items()
+                         if lab == limit_var.get()), None)
+            if kind:
+                try:
+                    value = int(limit_e.get().strip())
+                    if value <= 0:
+                        raise ValueError
+                except ValueError:
+                    msg.config(text=f"{LIMIT_KINDS[kind][0]}: enter a whole number above 0.")
+                    return
+                limit = {"kind": kind, "value": value}
             try:
-                save_profile(name, exe, options)
+                save_profile(name, exe, options, limit)
             except OSError as e:
                 msg.config(text=f"Could not save: {e}")
                 return
