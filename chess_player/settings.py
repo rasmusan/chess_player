@@ -27,7 +27,7 @@ def save_engine_history(path: str):
     history.insert(0, path)
     try:
         with open(_HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(history[:30], f, indent=2)
+            json.dump(history, f, indent=2)
     except OSError:
         pass
 

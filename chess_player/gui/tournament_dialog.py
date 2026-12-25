@@ -4,7 +4,7 @@ import datetime
 import os
 from typing import Optional
 from ..formatting import fmt_duration, parse_duration
-from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, engine_elo_games, load_tournament_settings, save_tournament_settings
+from ..settings import default_time_control, engine_candidates, engine_elo, engine_elo_fixed, engine_elo_games, load_tournament_settings, save_engine_history, save_tournament_settings
 from ..tournament import ELO_DEFAULTS, ELO_EDGE_WEIGHT, ELO_FORMATS, FORMAT_NAMES, TOURNAMENTS_DIR, load_tournament_file
 
 # Saved setting holding each format's rounds / matches per engine
@@ -169,6 +169,7 @@ class TournamentDialogMixin:
             if not path:
                 return
             apath = os.path.abspath(path)
+            save_engine_history(apath)   # stays in the engine lists even if not picked now
             if apath in known:
                 k = [p for _, p in items].index(apath)
             else:
