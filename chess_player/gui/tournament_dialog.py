@@ -24,7 +24,7 @@ class TournamentDialogMixin:
         # dialog shows its setup. Before its first game it can be set up anew
         # (Apply restarts it); after that only the number of rounds / matches
         # (also to extend a finished one), pausing, engine loading and the
-        # Elo estimate settings (recomputed from all games) can be changed.
+        # Elo estimate settings (for the games still to come) can be changed.
         restart = None   # info on the running tournament
         locked = False
         if self._tournament_running:

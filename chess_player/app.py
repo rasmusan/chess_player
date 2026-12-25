@@ -318,8 +318,8 @@ def run_gui(args):
         with ctl["lock"]:
             t = ctl["tourney"]
             replan = False
-            if "elo" in ch:   # Elo is recomputed from all games played
-                t.elo = check_elo_config(ch["elo"])
+            if "elo" in ch:   # applies to the games still to come
+                t.set_elo(ch["elo"])
             if "count" in ch and int(ch["count"]) != t.count:
                 t.set_count(max(int(ch["count"]), t.min_count(ctl["round"])),
                             restructure=False)
@@ -464,6 +464,14 @@ def run_gui(args):
 
         if resume:
             tourney = Tournament.from_dict(resume["tournament"])
+            if tourney.fmt in ELO_FORMATS:
+                # Engines rated elsewhere since (another tournament) continue
+                # from their saved Elo; the Elo graph shows the step
+                moved = tourney.adopt_elos({i: (engine_elo(e.path), engine_elo_games(e.path))
+                                            for i, e in enumerate(engines)})
+                if moved:
+                    print(f"  Elo changed since this tournament was last played, "
+                          f"continuing from the saved Elo: {', '.join(moved)}")
         else:
             tourney = Tournament([e.name for e in engines], cfg["format"], cfg["count"])
             tourney.elo = check_elo_config(cfg.get("elo"))

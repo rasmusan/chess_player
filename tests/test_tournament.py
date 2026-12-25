@@ -385,5 +385,95 @@ class EngineChangeTest(unittest.TestCase):
         self.assertEqual(per[4], 4)
 
 
+class EloKeptTest(unittest.TestCase):
+    """A game's Elo changes are worked out when it ends and kept: later
+    settings apply only to games still to come."""
+
+    def make(self):
+        t = Tournament(list("abcd"), "elo", 6)
+        t.elo.update(known={"a": 1500.0, "b": 1500.0, "c": None, "d": None},
+                     games={"a": 0, "b": 0}, fixed={n: False for n in "abcd"})
+        return t
+
+    def cfg(self, t, **kw):
+        cfg = dict(t.elo, start={}, adjust=[])   # as the dialog sends it
+        cfg.update(kw)
+        return cfg
+
+    def test_settings_apply_to_later_games_only(self):
+        t = self.make()
+        t.record(0, 0, 1, "1-0")
+        t.record(0, 2, 3, "1/2-1/2")
+        before = t.elo_history()[-1]
+        t.set_elo(self.cfg(t, k=20.0, k_settled=10.0, initial=1000.0))
+        self.assertEqual(t.elo_history()[-1], before)
+        self.assertEqual(t.elo_history()[0][2], 1500.0)   # its start stays
+        t.record(1, 0, 2, "1-0")
+        dw, db, _, _ = t.elo_changes()[id(t.games[-1])]
+        self.assertLessEqual(abs(dw), 20.0)
+        self.assertAlmostEqual(dw, -db)
+        # Saved and loaded: the same
+        t2 = Tournament.from_dict(t.to_dict())
+        self.assertEqual(t2.elo_history(), t.elo_history())
+
+    def test_ignore_time_as_set_when_the_game_ended(self):
+        t = self.make()
+        t.record(0, 0, 1, "1-0", "time forfeit")   # counts: not ignored then
+        counted = t.elo_history()[-1]
+        t.set_elo(self.cfg(t, ignore_time=True))
+        self.assertEqual(t.elo_history()[-1], counted)
+        t.record(1, 2, 3, "1-0", "time forfeit")   # ignored now
+        self.assertEqual(t.elo_history()[-1][2:], counted[2:])
+        self.assertEqual(t.elo_games(), [1, 1, 0, 0])
+        t.set_elo(self.cfg(t, ignore_time=False))
+        self.assertEqual(t.elo_games(), [1, 1, 0, 0])
+
+    def test_older_file_rated_by_its_settings(self):
+        t = self.make()
+        t.elo.update(k=100.0, k_settled=100.0)
+        t.record(0, 0, 1, "1-0")
+        t.record(1, 0, 2, "0-1", "time forfeit")
+        want = t.elo_history()
+        d = t.to_dict()
+        for e in d["events"]:
+            del e["elo"]   # as saved by older versions
+        del d["elo"]["start"]
+        t2 = Tournament.from_dict(d)
+        self.assertEqual(t2.elo_history(), want)
+        self.assertTrue(all("elo" in g for g in t2.games))
+
+    def test_resume_continues_from_saved_elo(self):
+        t = self.make()
+        t._pairings = {0: ([(0, 1), (2, 3)], None)}
+        t.record(0, 0, 1, "1-0")
+        t.record(0, 2, 3, "1-0")
+        r = t.elo_history()[-1]
+        g = t.elo_games()
+        saved = {i: (round(r[i]), g[i]) for i in range(4)}
+        self.assertEqual(t.adopt_elos(saved), [])   # nothing changed
+        saved[1] = (1700, 25)   # rated by another tournament since
+        self.assertEqual(t.adopt_elos(saved), ["b"])
+        self.assertEqual(t.elo_history()[-1][1], 1700.0)
+        self.assertEqual(t.elo_games()[1], 25)
+        self.assertEqual(t.elo_jumps(), [(1, 1, r[1], 1700.0)])
+        t.record(1, 1, 0, "1/2-1/2")
+        self.assertEqual(t.elo_changes()[id(t.games[-1])][2], 1700.0)   # Elo before
+        self.assertEqual(t.elo_games()[1], 26)
+        t2 = Tournament.from_dict(t.to_dict())
+        self.assertEqual(t2.elo_history(), t.elo_history())
+        self.assertEqual(t2.elo_jumps(), t.elo_jumps())
+
+    def test_resume_mid_round(self):
+        # b played in the round to continue: its saved Elo includes that game
+        t = self.make()
+        t._pairings = {0: ([(0, 1), (2, 3)], None)}
+        t.record(0, 0, 1, "0-1")
+        d_b = t.elo_changes()[id(t.games[-1])][1]
+        self.assertEqual(t.adopt_elos({1: (1650, 30)}), ["b"])
+        self.assertEqual(t.elo_history()[-1][1], 1650.0)
+        self.assertEqual(t.elo_games()[1], 30)
+        self.assertAlmostEqual(t.elo_jumps()[0][3], 1650.0 - d_b, places=2)
+
+
 if __name__ == "__main__":
     unittest.main()

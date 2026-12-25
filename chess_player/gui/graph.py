@@ -286,7 +286,10 @@ class GraphMixin:
     def _plot_elo(self, top: float, height: float, c=None, W=None):
         """Elo after each round (x) per engine, as a card like the others, on
         canvas `c` (default: the graph column) `W` wide. No legend: hovering
-        shows each engine's line style (_elo_hover)."""
+        shows each engine's line style (_elo_hover). An engine that continued
+        from its saved Elo when the tournament was resumed (rated elsewhere
+        meanwhile) steps up or down at the start of that round, marked with
+        a ring."""
         in_column = c is not None
         c, e = c or self._gcv, self._t_elo_data
         k = self._scale
@@ -295,6 +298,7 @@ class GraphMixin:
         f = self._font(9)
         lh = f.metrics("linespace")
         names, hist = e["names"], e["history"]
+        jumps = {(x, i): to for x, i, _, to in e.get("jumps") or []}
         c.create_rectangle(INSET, top, W - INSET, top + height,
                            fill=self.GCARD, outline="#3a3a3a")
         c.create_text(INSET + 8, top + 12 * k, text="Elo estimate (per round)",
@@ -309,7 +313,7 @@ class GraphMixin:
         pw = max(10, W - ML - MR)
         y0 = top + MT
         ph = max(10.0, height - MT - MB - 6)
-        vals = [v for row in hist for v in row]
+        vals = [v for row in hist for v in row] + list(jumps.values())
         lo, hi = min(vals), max(vals)
         if hi - lo < 50:
             mid = (hi + lo) / 2
@@ -345,9 +349,17 @@ class GraphMixin:
 
         for i in range(len(names)):
             color, dash = self._elo_color(i)
-            pts = [coord for r in range(R + 1) for coord in (gx(r), gy(hist[r][i]))]
+            pts = []
+            for r in range(R + 1):
+                pts += (gx(r), gy(hist[r][i]))
+                if (r, i) in jumps:   # continues from its saved Elo
+                    pts += (gx(r), gy(jumps[r, i]))
             if R:
                 c.create_line(*pts, fill=color, width=2, dash=dash)
+                for (r, j), to in jumps.items():
+                    if j == i:
+                        x, y = gx(r), gy(to)
+                        c.create_oval(x - 5, y - 5, x + 5, y + 5, outline=color, width=2)
             else:
                 c.create_oval(pts[0] - 4, pts[1] - 4, pts[0] + 4, pts[1] + 4,
                               fill=color, outline="")
@@ -378,8 +390,10 @@ class GraphMixin:
         if getattr(self, "_tip", None) is not None and getattr(self, "_tip_text", None) == title:
             self._move_tip(event)
             return
+        jumps = {i: to for x, i, _, to in e.get("jumps") or [] if x == r}
         rows = [(*self._elo_color(i), e["names"][i],
-                 f"{e['history'][r][i]:.0f}" + ("*" if e["fixed"][i] else ""))
+                 f"{e['history'][r][i]:.0f}" + ("*" if e["fixed"][i] else "")
+                 + (f" → {jumps[i]:.0f} (saved Elo)" if i in jumps else ""))
                 for i in order]
         self._show_elo_tip(event, title, rows)
         self._tip_text = title

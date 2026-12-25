@@ -119,7 +119,10 @@ def check_elo_config(e) -> Optional[dict]:
     "ignore_time": bool (games lost on time don't change ratings),
     "subject": name of the one estimated engine (Elo Single) or None,
     "fix_others": bool (Elo Single: the others' Elo stays fixed; else each
-    is fixed or estimated as in Elo All)}.
+    is fixed or estimated as in Elo All), "start": {name: Elo} each
+    estimated engine's start Elo, frozen at its first game (see _elo_run),
+    "adjust": [{"name", "round", "elo", "games", "saved": [Elo, games]}]
+    estimated engines that continue from their saved Elo (see adopt_elos)}.
     Older files have one "k" (no settling) and "fixed_known" (all known Elos
     fixed) instead of "fixed"."""
     if not e:
@@ -139,6 +142,11 @@ def check_elo_config(e) -> Optional[dict]:
         ignore_time = bool(e.get("ignore_time", False))
         subject = None if e.get("subject") is None else str(e["subject"])
         fix_others = bool(e.get("fix_others", True))
+        start = {str(n): float(v) for n, v in (e.get("start") or {}).items()}
+        adjust = [{"name": str(a["name"]), "round": int(a["round"]), "elo": float(a["elo"]),
+                   "games": max(0, int(a["games"])),
+                   "saved": [int(x) for x in a.get("saved") or (a["elo"], a["games"])]}
+                  for a in (e.get("adjust") or [])]
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ValueError("invalid Elo settings") from None
     if (not (0 < k <= 1000) or not (0 < k_settled <= 1000) or not 0 <= settle <= 100000
@@ -146,7 +154,8 @@ def check_elo_config(e) -> Optional[dict]:
         raise ValueError("invalid Elo settings")
     return {"k": k, "k_settled": k_settled, "settle_games": settle, "initial": init,
             "max_diff": max_diff, "known": known, "games": games, "fixed": fixed,
-            "ignore_time": ignore_time, "subject": subject, "fix_others": fix_others}
+            "ignore_time": ignore_time, "subject": subject, "fix_others": fix_others,
+            "start": start, "adjust": adjust}
 
 def elo_k(cfg: dict, games: int) -> float:
     """Max Elo change per game for an engine whose Elo is based on `games`
@@ -270,6 +279,10 @@ class Tournament:
         """A new engine joins; it first plays the games it missed."""
         self.names.append(name)
         self.n += 1
+        if self.elo:   # a former engine of that name may have left its Elo
+            self.elo.get("start", {}).pop(name, None)
+            self.elo["adjust"] = [a for a in self.elo.get("adjust") or []
+                                  if a["name"] != name]
         if restructure:
             self.restructure()
 
@@ -387,9 +400,18 @@ class Tournament:
     def games(self) -> list:
         return [e for e in self.events if e["type"] == "game"]
 
-    def record(self, rnd: int, white: int, black: int, result: str, reason: str = ""):
-        self.events.append({"type": "game", "round": rnd, "white": white,
-                            "black": black, "result": result, "reason": reason})
+    def record(self, rnd: int, white: int, black: int, result: str, reason: str = "",
+               elo: Optional[dict] = None):
+        """A game result. With Elo on, its Elo changes are worked out now, by
+        the current settings, and kept with it (`elo`: as kept, when
+        loading); see _elo_run."""
+        e = {"type": "game", "round": rnd, "white": white,
+             "black": black, "result": result, "reason": reason}
+        if elo is not None:
+            e["elo"] = elo
+        self.events.append(e)
+        if elo is None and self.elo:
+            self._elo_run()   # rates the new game
 
     def record_bye(self, rnd: int, player: int):
         self.events.append({"type": "bye", "round": rnd, "player": player})
@@ -423,6 +445,7 @@ class Tournament:
                 if any(a not in idx or b not in idx or a == b for a, b in pairs):
                     raise ValueError("bad schedule")
                 t._rr.append((pairs, None if bye is None else int(bye)))
+        default_elo, t.elo = t.elo, None   # games are rated once loaded
         for e in d.get("events", []):
             rnd = int(e["round"])
             if rnd < 0 or (t.fmt not in ELO_FORMATS and rnd >= t.total_rounds):
@@ -437,15 +460,33 @@ class Tournament:
                     raise ValueError("bad game players")
                 if e["result"] not in ("1-0", "0-1", "1/2-1/2"):
                     raise ValueError(f"bad result: {e['result']!r}")
-                t.record(rnd, w, b, e["result"], str(e.get("reason", "")))
+                elo = e.get("elo")
+                if elo is not None and not (
+                        elo.get("ignored") or
+                        (len(elo.get("d", ())) == 2 and len(elo.get("before", ())) == 2)):
+                    raise ValueError("bad game Elo")
+                t.record(rnd, w, b, e["result"], str(e.get("reason", "")), elo)
             else:
                 raise ValueError(f"unknown event type: {e['type']!r}")
         for r, p in (d.get("pairings") or {}).items():
             pairs = [(int(a), int(b)) for a, b in p["pairs"]]
             bye = None if p.get("bye") is None else int(p["bye"])
             t._pairings[int(r)] = (pairs, bye)
-        t.elo = check_elo_config(d.get("elo")) or t.elo
+        t.elo = check_elo_config(d.get("elo")) or default_elo
+        t._elo_run()   # older files: rates their games now (see _elo_run)
         return t
+
+    def set_elo(self, cfg: Optional[dict]):
+        """New Elo settings (None = off) for a running tournament. They apply
+        to the games still to come: games played keep their Elo changes and
+        the engines that played keep their start Elo."""
+        old = self.elo or {}
+        self.elo = check_elo_config(cfg)
+        if self.elo:
+            self.elo["start"] = {**(old.get("start") or {}), **self.elo["start"]}
+            if not self.elo["adjust"]:
+                self.elo["adjust"] = list(old.get("adjust") or [])
+            self._elo_run()   # games played while Elo was off: rated now
 
     # ── Elo estimate ──
 
@@ -477,12 +518,18 @@ class Tournament:
 
     def elo_counts(self, g: dict) -> bool:
         """True if game `g` counts for the Elo estimate (not a loss on time
-        when those are ignored)."""
+        that was ignored when the game ended)."""
+        rec = g.get("elo")
+        if rec is not None:
+            return not rec.get("ignored")
         return not ((self.elo or {}).get("ignore_time") and g.get("reason") == "time forfeit")
 
     def elo_games(self) -> list:
         """Per engine: games its current Elo is based on (start + played and
-        counted)."""
+        counted; from a saved game count, see adopt_elos)."""
+        run = self._elo_run()
+        if run:
+            return list(run[3])
         g = [0] * self.n
         for e in self.games:
             if self.elo_counts(e):
@@ -497,7 +544,8 @@ class Tournament:
         each game each side changes by K * (its score - expected), with its
         own K (see elo_k: large while its Elo is based on few games), so two
         equally rated engines with the same K trade K/2 for a decisive game.
-        Fixed engines don't change."""
+        Fixed engines don't change. Each game's changes are worked out when
+        it ends, by the settings then, and kept: see _elo_run."""
         run = self._elo_run()
         return run and run[0]
 
@@ -507,33 +555,113 @@ class Tournament:
         run = self._elo_run()
         return run[1] if run else {}
 
+    def elo_jumps(self) -> list:
+        """[(x, engine, from, to)]: Elo set from the saved one (adopt_elos)
+        at the start of round x, i.e. between history[x] (from) and the
+        round's games."""
+        run = self._elo_run()
+        return run[2] if run else []
+
+    def adopt_elos(self, saved: dict) -> list:
+        """Resuming: saved = {engine: (Elo, games)} as its engine info has
+        them now. An estimated engine whose saved Elo or game count is not
+        where this tournament left it (another tournament has rated it
+        since) continues from the saved values, from the round to be played
+        next (elo_jumps shows the step). Returns the names of those."""
+        run = self._elo_run()
+        if not run:
+            return []
+        hist, changes, _, n_games = run
+        fixed = self.elo_fixed()
+        rnd = max([self.next_round(0)] + [g["round"] for g in self.games])
+        adjust = self.elo.setdefault("adjust", [])
+        moved = []
+        for i, (elo, games) in saved.items():
+            if fixed[i] or elo is None:
+                continue
+            name = self.names[i]
+            if abs(hist[-1][i] - elo) <= 0.51 and n_games[i] == games:
+                continue
+            # The saved values include this engine's games of round rnd so far
+            d, n = 0.0, 0
+            for g in self.games:
+                if g["round"] == rnd and i in (g["white"], g["black"]) and id(g) in changes:
+                    d += changes[id(g)][0 if g["white"] == i else 1]
+                    n += 1
+            adjust[:] = [a for a in adjust if not (a["name"] == name and a["round"] == rnd)]
+            adjust.append({"name": name, "round": rnd, "elo": round(elo - d, 3),
+                           "games": max(0, games - n), "saved": [int(elo), int(games)]})
+            moved.append(name)
+        return moved
+
     def _elo_run(self):
+        """(history, changes) for elo_history / elo_changes, or None if Elo
+        is off. A game's Elo changes are worked out once, by the settings
+        when it is rated, and kept in the game (g["elo"]: {"d": [White's
+        change, Black's], "before": [White's Elo, Black's]}, or {"ignored":
+        True} for a loss on time ignored then), so later changes to the
+        settings apply only to games still to come. A game without them
+        (just recorded; from an older file; played while Elo was off) is
+        rated here, in order. An estimated engine's start Elo is frozen at
+        its first game (elo["start"]), so a changed start Elo doesn't move
+        engines that have played; fixed engines are at their known Elo. An
+        engine in elo["adjust"] continues from its saved Elo and game count
+        at the start of that round (adopt_elos). Returns (history, changes,
+        jumps (see elo_jumps), games per engine)."""
         if not self.elo:
             return None
         changes = {}
         init = float(self.elo["initial"])
         n_games = self.elo_start_games()
         known = self.elo.get("known") or {}
-        r = [float(known[n]) if known.get(n) is not None else init for n in self.names]
+        start = self.elo.setdefault("start", {})
         fixed = self.elo_fixed()
+        base = [float(known[n]) if known.get(n) is not None else init for n in self.names]
+        r = [base[i] if fixed[i] else start.get(n, base[i]) for i, n in enumerate(self.names)]
         hist = [list(r)]
-        last = max((g["round"] for g in self.games), default=-1)
+        jumps = []
+        adjust: dict = {}
+        for a in self.elo.get("adjust") or []:
+            if a["name"] in self.names:
+                adjust.setdefault(a["round"], []).append(a)
+        last = max([g["round"] for g in self.games] + list(adjust), default=-1)
+        by_round: dict = {}
+        for g in self.games:
+            by_round.setdefault(g["round"], []).append(g)
         for rnd in range(last + 1):
-            for g in self.games:
-                if g["round"] != rnd or not self.elo_counts(g):
-                    continue
+            for a in adjust.get(rnd, ()):   # continues from its saved Elo
+                i = self.names.index(a["name"])
+                if not fixed[i]:
+                    jumps.append((rnd, i, r[i], a["elo"]))
+                    r[i], n_games[i] = a["elo"], a["games"]
+            for g in by_round.get(rnd, ()):
                 w, b = g["white"], g["black"]
-                s_w, _ = _game_points(g["result"])
-                d = s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0))
-                dw = 0.0 if fixed[w] else elo_k(self.elo, n_games[w]) * d
-                db = 0.0 if fixed[b] else -elo_k(self.elo, n_games[b]) * d
+                rec = g.get("elo")
+                if rec is None:   # rate it now, by the current settings
+                    for i in (w, b):
+                        if not fixed[i]:
+                            start.setdefault(self.names[i], hist[0][i])
+                    if not self.elo_counts(g):
+                        rec = {"ignored": True}
+                    else:
+                        s_w, _ = _game_points(g["result"])
+                        d = s_w - 1.0 / (1.0 + 10 ** ((r[b] - r[w]) / 400.0))
+                        dw = 0.0 if fixed[w] else elo_k(self.elo, n_games[w]) * d
+                        db = 0.0 if fixed[b] else -elo_k(self.elo, n_games[b]) * d
+                        rec = {"d": [round(dw, 3), round(db, 3)],
+                               "before": [round(r[w], 3), round(r[b], 3)]}
+                    g["elo"] = rec
+                if rec.get("ignored"):
+                    continue
+                dw, db = (0.0 if fixed[w] else float(rec["d"][0]),
+                          0.0 if fixed[b] else float(rec["d"][1]))
                 n_games[w] += 1
                 n_games[b] += 1
-                changes[id(g)] = (dw, db, r[w], r[b])
+                changes[id(g)] = (dw, db, float(rec["before"][0]), float(rec["before"][1]))
                 r[w] += dw
                 r[b] += db
             hist.append(list(r))
-        return hist, changes
+        return hist, changes, jumps, n_games
 
     def score(self, i: int) -> float:
         pts = 0.0
@@ -978,6 +1106,7 @@ class Tournament:
                 r["elo"] = round(hist[-1][r["idx"]])
                 r["elo_fixed"] = fixed[r["idx"]]
             elo = {"names": list(self.names), "history": hist, "fixed": fixed,
+                   "jumps": self.elo_jumps(),
                    "k": self.elo["k"], "initial": self.elo["initial"]}
         current = None
         if self.current and status == "running":
