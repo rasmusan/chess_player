@@ -69,6 +69,28 @@ def save_game_record(pgn_game) -> Optional[str]:
 # Game runner
 # ──────────────────────────────────────────────────────────────────────────────
 
+
+def uci_tail(engine, max_lines: int = 25) -> list:
+    """The engine's UCI exchange for the move just asked for: from the last
+    'position' command on (at most max_lines, newest last), as printable lines."""
+    log = list(getattr(engine, "log", []) or [])
+    start = 0
+    for k in range(len(log) - 1, -1, -1):
+        if log[k][0] == ">" and log[k][1].startswith("position"):
+            start = k
+            break
+    lines = [f"    {d} {line}" for d, line in log[start:]]
+    if len(lines) > max_lines:   # keep 'position' and 'go', then the newest lines
+        lines = lines[:2] + ["    ... (lines left out)"] + lines[-(max_lines - 2):]
+    return lines
+
+def last_bestmove(engine) -> str:
+    """The engine's last 'bestmove' line, or '' if it sent none."""
+    for d, line in reversed(list(getattr(engine, "log", []) or [])):
+        if d == "<" and line.startswith("bestmove"):
+            return line
+    return ""
+
 class Game:
     def __init__(
         self,
@@ -301,9 +323,14 @@ class Game:
             if move_uci is None:
                 result = "0-1" if turn == chess.WHITE else "1-0"
                 self.reason = "no move"
+                sent = last_bestmove(engine)
+                if sent:
+                    self.reason_detail = f"no move (engine sent {sent!r})"
                 if is_unresponsive(engine, elapsed):
                     self.crashed_engine = engine
                 print(f"\n  *** {engine.name} returned no move ***")
+                print(f"  {engine.name}'s UCI exchange for this move (> sent to it, < received):")
+                print("\n".join(uci_tail(engine)))
                 print(f"  Result: {result} — {opp.name} wins\n")
                 self._gui(status=f"{engine.name} failed to respond! {opp.name} wins — {result}", game_over=True)
                 break
@@ -316,6 +343,8 @@ class Game:
                 self.reason = "malformed move"
                 self.reason_detail = f"malformed move {move_uci!r}"
                 print(f"\n  *** {engine.name} returned malformed move: {move_uci!r} ***")
+                print(f"  {engine.name}'s UCI exchange for this move (> sent to it, < received):")
+                print("\n".join(uci_tail(engine)))
                 print(f"  Result: {result} — {opp.name} wins\n")
                 self._gui(status=f"{engine.name} malformed move! {opp.name} wins — {result}", game_over=True)
                 break
@@ -325,6 +354,8 @@ class Game:
                 self.reason = "illegal move"
                 self.reason_detail = f"illegal move {move_uci}"
                 print(f"\n  *** {engine.name} played ILLEGAL move: {move_uci} ***")
+                print(f"  {engine.name}'s UCI exchange for this move (> sent to it, < received):")
+                print("\n".join(uci_tail(engine)))
                 print(f"  Result: {result} — {opp.name} wins\n")
                 self._gui(status=f"{engine.name} illegal move! {opp.name} wins — {result}", game_over=True)
                 break
