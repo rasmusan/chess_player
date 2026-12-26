@@ -85,11 +85,20 @@ def uci_tail(engine, max_lines: int = 25) -> list:
     return lines
 
 def last_bestmove(engine) -> str:
-    """The engine's last 'bestmove' line, or '' if it sent none."""
+    """The engine's 'bestmove' line for the move just asked for (since the
+    last 'position' command), or '' if it sent none."""
     for d, line in reversed(list(getattr(engine, "log", []) or [])):
+        if d == ">" and line.startswith("position"):
+            break
         if d == "<" and line.startswith("bestmove"):
             return line
     return ""
+
+# An engine may overstep its clock by this much (s) before it loses on time, to
+# make up for delays outside the engine. It isn't given anew for each move: the
+# clock goes below zero, and what was used is missing on the next move.
+OVERTIME_S = 0.1
+
 
 class Game:
     def __init__(
@@ -263,8 +272,8 @@ class Game:
             my_t   = self.wtime if turn == chess.WHITE else self.btime
             opp    = self.black if turn == chess.WHITE else self.white
 
-            wms    = int(self.wtime * 1000)
-            bms    = int(self.btime * 1000)
+            wms    = max(1, int(self.wtime * 1000))   # may be in overtime
+            bms    = max(1, int(self.btime * 1000))
             winc_ms = int(self.white_inc * 1000)
             binc_ms = int(self.black_inc * 1000)
 
@@ -294,11 +303,15 @@ class Game:
 
             elapsed = time.monotonic() - t0
 
+            # The increment is earned by moving in time: an engine that used
+            # more than it had left (and the overtime) has lost, whatever the
+            # increment
+            flagged = elapsed > my_t + OVERTIME_S
             if turn == chess.WHITE:
-                self.wtime = self.wtime - elapsed + self.white_inc
+                self.wtime = my_t - elapsed + (0 if flagged else self.white_inc)
                 self.white_eval = score
             else:
-                self.btime = self.btime - elapsed + self.black_inc
+                self.btime = my_t - elapsed + (0 if flagged else self.black_inc)
                 self.black_eval = score
 
             self._gui(
@@ -308,13 +321,15 @@ class Game:
             )
 
             # ── Flag ──
-            flagged = self.wtime if turn == chess.WHITE else self.btime
-            if flagged < 0:
+            if flagged:
                 result = "0-1" if turn == chess.WHITE else "1-0"
                 self.reason = "time forfeit"
                 if is_unresponsive(engine, elapsed):
                     self.crashed_engine = engine
                 print(f"\n  *** {engine.name} FLAGGED (ran out of time) ***")
+                if move_uci is None:   # not just late: it never moved
+                    print(f"  {engine.name}'s UCI exchange for this move (> sent to it, < received):")
+                    print("\n".join(uci_tail(engine)))
                 print(f"  Result: {result} — {opp.name} wins on time\n")
                 self._gui(status=f"{engine.name} ran out of time! {opp.name} wins — {result}", game_over=True)
                 break

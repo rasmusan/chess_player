@@ -27,6 +27,12 @@ class UciTailTest(unittest.TestCase):
     def test_no_bestmove(self):
         self.assertEqual(last_bestmove(FakeEngine([(">", "go")])), "")
 
+    def test_bestmove_of_an_earlier_move_is_not_reported(self):
+        e = FakeEngine([(">", "position startpos"), (">", "go"), ("<", "bestmove e2e4"),
+                        (">", "position startpos moves e2e4 e7e5"), (">", "go"),
+                        ("<", "info string thinking"), (">", "stop")])
+        self.assertEqual(last_bestmove(e), "")
+
 
 if __name__ == "__main__":
     unittest.main()
