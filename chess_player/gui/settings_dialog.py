@@ -123,6 +123,11 @@ class SettingsDialogMixin:
                    insertbackground="white", justify="right").pack(side="left", padx=(10, 0))
         tk.Label(dfr, text=f"(default {self.FONT_DEFAULT})", font=self._font(9),
                  fg=DIM, bg=BG).pack(side="left", padx=(8, 0))
+        tk.Button(dfr, text="Reset section sizes", font=self._font(9),
+                  bg="#3a3a3a", fg="#cccccc", relief="flat", padx=10, pady=3,
+                  activebackground="#555555", activeforeground="white",
+                  cursor="hand2", command=self._reset_panes
+                  ).pack(side="left", padx=(16, 0))
 
         tk.Label(win, text="Folders", font=self._font(12, "bold"),
                  fg="white", bg=BG).grid(row=7, column=0, columnspan=3,

@@ -14,6 +14,34 @@ COUNT_DEFAULTS = {"rr": 1, "swiss": 5, "elo": 10, "elo1": 4}
 
 
 class TournamentDialogMixin:
+    # ── Continue a saved tournament ──
+
+    def _ask_tournament_file(self, parent, on_error) -> Optional[dict]:
+        """The state of a saved tournament the user picks, or None (cancelled,
+        or not a tournament file: on_error(message))."""
+        from tkinter import filedialog
+        os.makedirs(TOURNAMENTS_DIR, exist_ok=True)
+        path = filedialog.askopenfilename(
+            title="Continue tournament", initialdir=TOURNAMENTS_DIR,
+            filetypes=[("Tournament", "*.json"), ("All files", "*.*")], parent=parent)
+        if not path:
+            return None
+        try:
+            st = load_tournament_file(path)
+        except ValueError as e:
+            on_error(str(e))
+            return None
+        st["autosave"] = path   # keep this file up to date
+        return st
+
+    def _open_tournament_file(self):
+        """📂 → Tournament: continue a saved tournament."""
+        if not self._tournament_start_cb:
+            return
+        st = self._ask_tournament_file(self.root, lambda e: self._status.config(text=e))
+        if st and not (self._tournament_running or self.game_in_progress):
+            self._tournament_start_cb({"resume": st})
+
     # ── Tournament setup dialog ──
 
     def _open_tournament_dialog(self):
@@ -23,7 +51,7 @@ class TournamentDialogMixin:
         # While a tournament runs (paused, or finished and waiting for ✓) the
         # dialog shows its setup. Before its first game it can be set up anew
         # (Apply restarts it); after that only the number of rounds / matches
-        # (also to extend a finished one), pausing, engine loading and the
+        # (also to extend a finished one), pausing and the
         # Elo estimate settings (for the games still to come) can be changed.
         restart = None   # info on the running tournament
         locked = False
@@ -47,8 +75,7 @@ class TournamentDialogMixin:
         if restart:   # show the setup of the paused tournament
             saved = {**saved, "engines": restart["engines"], "format": restart["format"],
                      COUNT_KEYS[restart["format"]]: restart["count"], "time": restart["time"],
-                     "inc": restart["inc"], "auto_pause": restart["auto_pause"],
-                     "load_two": restart["load_two"]}
+                     "inc": restart["inc"], "auto_pause": restart["auto_pause"]}
             e = restart.get("elo")
             if e:
                 saved.update(elo_k=e["k"], elo_k_settled=e.get("k_settled", e["k"]),
@@ -85,10 +112,12 @@ class TournamentDialogMixin:
 
         tk.Label(win, text="Tournament", font=self._font(12, "bold"), fg="white",
                  bg=BG).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
-        # Two columns: the engines on the left (as tall as the settings), all
-        # settings on the right
+        # Two columns: the engines on the left, at the dialog's full height; on
+        # the right all settings, and the messages and buttons at the bottom
         left = tk.Frame(win, bg=BG)
-        left.grid(row=1, column=0, columnspan=2, sticky="nswe", padx=(0, 18))
+        left.grid(row=1, column=0, columnspan=2, rowspan=13, sticky="nswe", padx=(0, 18))
+        win.rowconfigure(10, weight=1)      # empty: takes the spare height
+        win.columnconfigure(3, weight=1)
         left.rowconfigure(1, weight=1)
         right = tk.Frame(win, bg=BG)
         right.grid(row=1, column=2, columnspan=2, sticky="nw")
@@ -111,7 +140,7 @@ class TournamentDialogMixin:
             vsb.set(first, last)
             _draw_icons()
 
-        lb = tk.Listbox(lf, font=self._font(10), bg="#111111", fg=FG, height=16, width=44,
+        lb = tk.Listbox(lf, font=self._font(10), bg="#111111", fg=FG, height=19, width=44,
                         selectmode="multiple", exportselection=False,
                         selectbackground="#3a5a00", selectforeground="white",
                         relief="flat", activestyle="none", highlightthickness=0,
@@ -248,10 +277,6 @@ class TournamentDialogMixin:
         auto_var = tk.BooleanVar(value=bool(saved.get("auto_pause", False)))
         auto_cb = tk.Checkbutton(right, text="Pause before each match", variable=auto_var, **CB)
         auto_cb.grid(row=1, column=0, sticky="w", pady=(6, 0))
-        load_two_var = tk.BooleanVar(value=bool(saved.get("load_two", False)))
-        load_two_cb = tk.Checkbutton(right, text="Load only two engines at a time (saves memory)",
-                                     variable=load_two_var, **CB)
-        load_two_cb.grid(row=2, column=0, sticky="w", pady=(2, 0))
 
         # Format: one tab per format (● marks the chosen one); the box below
         # the tabs holds the chosen format's settings
@@ -524,8 +549,10 @@ class TournamentDialogMixin:
                 out["elo1_subject"] = subject
             return out
 
-        msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG)
-        msg.grid(row=11, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        WRAP = round(400 * self._scale)
+        msg = tk.Label(win, text="", font=self._font(9), fg="#ff5533", bg=BG,
+                       justify="left", wraplength=WRAP)
+        msg.grid(row=11, column=2, columnspan=2, sticky="w", pady=(6, 0))
 
         def _update(*_):
             _draw_icons()   # selection colors in the icon column
@@ -577,8 +604,7 @@ class TournamentDialogMixin:
                 msg.config(text=err)
                 return
             # Read everything before the dialog (and its widgets) is destroyed
-            ch = {"count": count, "auto_pause": auto_var.get(),
-                  "load_two": load_two_var.get(), "elo": elo}
+            ch = {"count": count, "auto_pause": auto_var.get(), "elo": elo}
             if engines_editable:
                 sel = [items[k][1] for k in lb.curselection()]
                 if len(sel) < 2:
@@ -611,7 +637,7 @@ class TournamentDialogMixin:
                 ch["engines"] = sel
             defaults = _save_elo_settings(
                 {**load_tournament_settings(), COUNT_KEYS[restart["format"]]: count,
-                 "auto_pause": ch["auto_pause"], "load_two": ch["load_two"]})
+                 "auto_pause": ch["auto_pause"]})
             win.destroy()
             if self._tournament_edit_cb and self._tournament_running:
                 self._tournament_edit_cb(ch)
@@ -662,12 +688,10 @@ class TournamentDialogMixin:
                 "engines": sel, "format": fmt,
                 **{COUNT_KEYS[f]: c for f, c in counts.items()},
                 "time": t, "inc": inc, "auto_pause": auto_var.get(),
-                "load_two": load_two_var.get(),
             }))
             cfg = {"engines": list(zip(names, sel)), "format": fmt,
                    "count": count, "time": t, "inc": inc,
-                   "auto_pause": auto_var.get(), "load_two": load_two_var.get(),
-                   "elo": elo}
+                   "auto_pause": auto_var.get(), "elo": elo}
             if restart:   # same tournament, new setup: keep its name and file
                 cfg["name"], cfg["autosave"] = restart["name"], restart["autosave"]
             else:
@@ -680,30 +704,18 @@ class TournamentDialogMixin:
             start_cb(cfg)
 
         def _continue():
-            from tkinter import filedialog
-            os.makedirs(TOURNAMENTS_DIR, exist_ok=True)
-            path = filedialog.askopenfilename(
-                title="Continue tournament", initialdir=TOURNAMENTS_DIR,
-                filetypes=[("Tournament", "*.json"), ("All files", "*.*")], parent=win)
-            if not path:
-                return
-            try:
-                st = load_tournament_file(path)
-            except ValueError as e:
-                msg.config(text=str(e))
+            st = self._ask_tournament_file(win, lambda e: msg.config(text=e))
+            if not st:
                 return
             st["auto_pause"] = auto_var.get()
-            # load_two comes from the file (changeable later while paused)
-            st["autosave"] = path   # keep this file up to date
             win.destroy()
             start_cb({"resume": st})
 
         if locked:
-            # Only the number of rounds / matches, pausing, engine loading and
-            # Elo can be changed
+            # Only the number of rounds / matches, pausing and Elo can be changed
             def _lock(w):
                 for ch in w.winfo_children():
-                    if ch not in (count_sb, auto_cb, load_two_cb, count_lbl, games_lbl, msg,
+                    if ch not in (count_sb, auto_cb, count_lbl, games_lbl, msg,
                                   icons, *elo_widgets, *tabs.values(),
                                   *((lb, vsb, add_btn, all_btn, none_btn)
                                     if engines_editable else ())):
@@ -717,19 +729,22 @@ class TournamentDialogMixin:
                 lb.config(selectbackground="#2a3a10")
                 _draw_icons()
 
-        tk.Button(win, text="Continue from file…", font=self._font(9), bg="#3a3a3a",
-                  fg="#ffcc44", relief="flat", padx=10, pady=4, activebackground="#555555",
-                  activeforeground="#ffdd66", disabledforeground="#555555",
-                  cursor="" if restart else "hand2", command=_continue,
-                  state="disabled" if restart else "normal",
-                  ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        # Same icon as in the bottom bar; here it opens a tournament right away
+        open_btn = tk.Button(win, text="📂", font=self._font(14, family="Segoe UI Symbol", fixed=True),
+                             bg="#3a3a3a", fg="#cccccc", relief="flat", padx=10, pady=4,
+                             activebackground="#555555", activeforeground="white",
+                             disabledforeground="#555555",
+                             cursor="" if restart else "hand2", command=_continue,
+                             state="disabled" if restart else "normal")
+        open_btn.grid(row=12, column=2, sticky="w", pady=(12, 0))
+        self._add_tooltip(open_btn, "Open tournament")
 
         def _stop():
             win.destroy()
             self._confirm_end_tournament()
 
         bf = tk.Frame(win, bg=BG)
-        bf.grid(row=12, column=2, columnspan=2, sticky="e", pady=(12, 0))
+        bf.grid(row=12, column=3, sticky="e", pady=(12, 0))
         if restart:   # a tournament is running: Stop ends it (it is saved)
             tk.Button(bf, text="Stop", font=self._font(9),
                       bg="#5a1500", fg="#ff5533", relief="flat", padx=14, pady=4,
@@ -748,19 +763,16 @@ class TournamentDialogMixin:
             note = ("The tournament is finished: raise the rounds / matches"
                     + (" or add engines" if engines_editable else "")
                     + "\nand Apply to extend it, or Stop to end it.")
-        elif locked and engines_editable:
-            note = ("Added engines first play the games they missed; removed engines\n"
-                    "take their games with them. The time control can only be\n"
-                    "changed before the first game.")
         elif locked:
-            note = "Engines and time control can only be changed before the first game."
+            if not engines_editable:
+                note = "Engines and time control can only be changed before the first game."
         elif restart:
             note = "Apply restarts the paused tournament with this setup."
         elif self.game_in_progress:
             note = "Starting a tournament stops the current game."
         if note:
             tk.Label(win, text=note, font=self._font(9), fg="#ffaa44", bg=BG,
-                     justify="left").grid(row=13, column=0, columnspan=4,
+                     justify="left", wraplength=WRAP).grid(row=13, column=2, columnspan=2,
                                           sticky="w", pady=(8, 0))
 
         win.bind("<Escape>", lambda e: win.destroy())

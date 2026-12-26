@@ -7,7 +7,7 @@ from ..profiles import (LIMIT_KINDS, check_profile_name, delete_profile, load_pr
 from ..settings import (engine_elo_fixed, engine_removable, load_engine_info,
                         remove_engine_history, save_engine_info)
 
-# Options the profile editor shows as "Limit strength to Elo"
+# Options the profile editor shows as "Limit strength"
 _STRENGTH = ("UCI_LimitStrength", "UCI_Elo")
 
 
@@ -352,12 +352,13 @@ class EngineInfoMixin:
                  ).grid(row=1, column=0, sticky="w", padx=(0, 12), pady=3)
         tk.Label(top, text=os.path.abspath(exe), font=self._font(10), fg=FG, bg=BG,
                  anchor="w").grid(row=1, column=1, sticky="w", pady=3)
+        # Row 2: "Limit strength", added by _build() if the engine supports it
         # Search limit: instead of the clock, the engine searches to a fixed
         # depth / number of nodes / time per move (moves at once, weaker)
         tk.Label(top, text="Search limit", font=self._font(10), fg=DIM, bg=BG
-                 ).grid(row=2, column=0, sticky="w", padx=(0, 12), pady=3)
+                 ).grid(row=3, column=0, sticky="w", padx=(0, 12), pady=3)
         lf = tk.Frame(top, bg=BG)
-        lf.grid(row=2, column=1, sticky="w", pady=3)
+        lf.grid(row=3, column=1, sticky="w", pady=3)
         NONE = "None (the clock)"
         labels = {k: lab for k, (lab, _) in LIMIT_KINDS.items()}
         old_limit = prof.get("limit") if prof else None
@@ -376,8 +377,7 @@ class EngineInfoMixin:
         def _limit_shown(*_):
             kind = next((k for k, lab in labels.items() if lab == limit_var.get()), None)
             limit_e.config(state="normal" if kind else "disabled")
-            limit_unit.config(text=LIMIT_KINDS[kind][1] + " — moves at once, ignores the clock"
-                              if kind else "")
+            limit_unit.config(text=LIMIT_KINDS[kind][1] if kind else "")
         limit_var.trace_add("write", _limit_shown)
         _limit_shown()
 
@@ -413,24 +413,26 @@ class EngineInfoMixin:
                 return
             status.destroy()
             names = {n.lower(): n for n in opts}
-            # Limit strength to Elo
+            # Limit strength (to an Elo)
             if all(s.lower() in names for s in _STRENGTH):
                 ls, ue = names["uci_limitstrength"], names["uci_elo"]
                 o = opts[ue]
                 lo = int(o["min"]) if o["min"] not in (None, "") else 0
                 hi = int(o["max"]) if o["max"] not in (None, "") else 5000
-                sf = tk.Frame(body, bg=BG)
-                sf.pack(anchor="w", pady=(0, 6))
                 on = tk.BooleanVar(value=values.get("uci_limitstrength",
                                                     "").lower() == "true" or not path)
-                tk.Checkbutton(sf, text="Limit strength to Elo", variable=on,
-                               command=_suggest, **CB).pack(side="left")
+                tk.Checkbutton(top, text="Limit strength", variable=on, bd=0, padx=0,
+                               command=_suggest, **CB
+                               ).grid(row=2, column=0, sticky="w", padx=(0, 12), pady=3)
+                sf = tk.Frame(top, bg=BG)
+                sf.grid(row=2, column=1, sticky="w", pady=3)
                 elo_e = tk.Entry(sf, width=6, justify="right", **ENTRY)
                 elo_e.insert(0, values.get("uci_elo", str(max(lo, min(hi, 1500)))))
-                elo_e.pack(side="left", padx=(6, 6))
+                elo_e.pack(side="left", padx=(0, 6))
                 elo_e.bind("<KeyRelease>", _suggest)
                 tk.Label(sf, text=f"({lo}–{hi})", font=self._font(9), fg=DIM, bg=BG
                          ).pack(side="left")
+                lf.lift()   # Tab goes to the search limit after these
                 strength.update(on=on, elo=elo_e, min=lo, max=hi, names=(ls, ue))
                 _suggest()
 

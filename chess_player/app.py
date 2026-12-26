@@ -287,34 +287,20 @@ def run_gui(args):
                     "format": t.fmt, "count": t.count,
                     "min_count": min_c, "auto_pause": tour["auto_pause"],
                     "engines": [e["path"] for e in st["engines"]],
-                    "time": st["time"], "inc": st["inc"], "load_two": st["load_two"],
+                    "time": st["time"], "inc": st["inc"],
                     "names": [e["name"] for e in st["engines"]], "elo": t.elo,
                     "name": st["name"], "autosave": st["autosave"]}
 
     def edit_tournament(ch: dict):
-        """Main thread: change rounds / matches, auto-pause, engine loading,
-        Elo settings and (round robin, Elo formats) the engines of the
-        running tournament ({"count", "auto_pause", "load_two", "elo",
-        "engines": [path, ...]}). A changed schedule is planned anew; while
+        """Main thread: change rounds / matches, auto-pause, Elo settings and
+        (round robin, Elo formats) the engines of the running tournament
+        ({"count", "auto_pause", "elo", "engines": [path, ...]}). A changed schedule is planned anew; while
         a game is in progress (paused), after that game."""
         tour = state["tournament"]
         ctl = tour and tour.get("ctl")
         if not ctl:
             return
         tour["auto_pause"] = bool(ch.get("auto_pause", tour["auto_pause"]))
-        # Takes effect from the next game: engines start when a game needs
-        # them, and with load_two the others are unloaded before each game
-        load_two = bool(ch.get("load_two", tour["load_two"]))
-        if load_two and not tour["load_two"]:
-            # Unload the engines that don't play the next game now (in the
-            # background: quitting an engine can take a moment)
-            with ctl["lock"]:
-                cur = ctl["tourney"].current
-            playing = {tour["engines"][i] for i in cur[1:]} if cur else set()
-            idle = [eng for eng in tour["engines"] if eng not in playing]
-            threading.Thread(target=lambda: [eng.quit() for eng in idle],
-                             daemon=True).start()
-        tour["load_two"] = load_two
         with ctl["lock"]:
             t = ctl["tourney"]
             replan = False
@@ -412,31 +398,25 @@ def run_gui(args):
             eng_cfg = cfg["engines"]
             t_time, t_inc = cfg["time"], cfg["inc"]
         auto_pause = bool((resume or cfg).get("auto_pause", False))
-        # Load only the two engines of the current game (saves memory);
-        # otherwise all engines are loaded up front
-        load_two = bool((resume or cfg).get("load_two", False))
-        tour["load_two"] = load_two
         tc_text = f"{fmt_duration(t_time)} + {t_inc:g}s"
         t_name = tournament_name(resume or cfg)
         # Kept up to date after every game, and never removed: the tournament
-        # can always be continued from it (Continue from file…), also after a
+        # can always be continued from it (📂 → Tournament), also after a
         # crash. A resumed (or restarted) tournament keeps writing to its file.
         autosave_path = ((resume or cfg).get("autosave")
                          or (named_save_path(cfg["name"]) if cfg.get("name")
                              else new_autosave_path()))
 
+        # Engines are not started here: only the two of the current game are
+        # loaded at a time (saves memory), when it starts
         engines, failed = [], []
         for name, path in eng_cfg:
             if stop.is_set():
                 break
             eng = UCIEngine(path, name)
             try:
-                if load_two:
-                    if not os.path.isfile(path):
-                        raise RuntimeError(f"file not found: {path}")
-                else:
-                    gui.update(status=f"Tournament: starting {name}…")
-                    eng.start()
+                if not os.path.isfile(path):
+                    raise RuntimeError(f"file not found: {path}")
                 engines.append(eng)
                 tour["engines"].append(eng)
                 save_engine_history(path)
@@ -520,7 +500,7 @@ def run_gui(args):
                         "engines": [{"name": e.name, "path": os.path.abspath(e.path)}
                                     for e in engines],
                         "time": t_time, "inc": t_inc, "auto_pause": tour["auto_pause"],
-                        "load_two": tour["load_two"], "autosave": autosave_path,
+                        "autosave": autosave_path,
                         "tournament": tourney.to_dict()}
 
         def autosave():
@@ -617,12 +597,11 @@ def run_gui(args):
                     if tourney.has_game(rnd, wi, bi):
                         continue   # played before the tournament was resumed
                     we, be = engines[wi], engines[bi]
-                if tour["load_two"]:
-                    # Unload the engines that don't play this game; the
-                    # game loads its two when it starts
-                    for eng in engines:
-                        if eng is not we and eng is not be:
-                            eng.quit()
+                # Unload the engines that don't play this game; the game
+                # loads its two when it starts
+                for eng in engines:
+                    if eng is not we and eng is not be:
+                        eng.quit()
                 tourney.current = (rnd, wi, bi)
                 ready = threading.Event()
 

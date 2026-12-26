@@ -22,7 +22,7 @@ TOURNAMENT_STATE_VERSION = 1
 def new_autosave_path() -> str:
     """A new file in TOURNAMENTS_DIR that a tournament keeps up to date after
     every game. Unlike CURRENT_TOURNAMENT_FILE it is never removed, so it can
-    always be continued with "Continue from file…"."""
+    always be continued with 📂 → Tournament."""
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     path = os.path.join(TOURNAMENTS_DIR, f"autosave_{stamp}.json")
     k = 2

@@ -6,6 +6,16 @@ from ..formatting import fmt_time
 
 
 
+def name_widths(table_room: int, results_room: int, longest: int, table_rest: int,
+                results_rest: int) -> tuple:
+    """Characters for an engine name in (the standings, the results): as many
+    as fit, up to the longest name. *_room: characters per line; *_rest: what
+    the line holds besides its name (standings) or two names (results)."""
+    def fit(n):
+        return max(6, min(n, longest))
+    return fit(table_room - table_rest), fit((results_room - results_rest) // 2)
+
+
 class TournamentPanelMixin:
     # ── Tournament panel (right of the graph) ──
 
@@ -51,11 +61,18 @@ class TournamentPanelMixin:
 
         # Elo data of the shown tournament, for the Elo graph in the graph panel
         self._t_elo_data = None
+        self._t_auto_h = None  # height that fits the table (px)
         self._t_fit_w = None   # panel width that fits the table and results (px)
+
+        # Divider between the standings and the results
+        self._make_sash(p, "table").pack(fill="x", padx=10, pady=(3, 0))
+        p.bind("<Configure>", self._on_tpanel_resize)
+        self._t_names_shown = None   # name column widths last drawn (chars)
+        self._t_names_job = None
 
         self._t_recent_lbl = tk.Label(p, text="Recent results", font=self._font(9, "bold"),
                                       fg="#777777", bg=BG, anchor="w")
-        self._t_recent_lbl.pack(fill="x", padx=10, pady=(10, 2))
+        self._t_recent_lbl.pack(fill="x", padx=10, pady=(2, 2))
         rf = tk.Frame(p, bg=BG)
         rf.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         sb = tk.Scrollbar(rf)
@@ -94,6 +111,7 @@ class TournamentPanelMixin:
         if not self._tpanel_shown:
             self._tpanel_shown = True
             self._update_min_size()
+            self._grow_to_natural()
             self._layout()
 
     def _close_tournament_panel(self):
@@ -134,6 +152,30 @@ class TournamentPanelMixin:
             lbl._pawn_img = img   # keep a reference
         else:
             lbl.config(text=f"{'♙' if white else '♟'} {name}", image="")
+        if hasattr(lbl, "_full_name"):   # a player panel's
+            lbl._full_name = name
+            lbl._full_text = lbl.cget("text")
+            self._fit_player_name(lbl)
+
+    def _fit_player_name(self, lbl):
+        """Shorten the name in a player panel with '…' if it doesn't fit next
+        to the clock and the captured pieces (hovering shows it in full)."""
+        room = lbl.master.winfo_width()
+        if room <= 1 or not lbl._full_name:   # not laid out yet
+            return
+        import tkinter.font as tkfont
+        font = tkfont.Font(root=self.root, font=lbl.cget("font"))
+        if lbl.cget("image"):
+            room -= lbl._pawn_img.width()
+        room -= 2 * sum(int(str(lbl.cget(o))) for o in ("padx", "bd", "highlightthickness")) + 2
+        text = full = lbl._full_text
+        n = len(full)
+        while font.measure(text) > room and n > 2:
+            n -= 1
+            text = full[:n].rstrip() + "…"
+        lbl._short = text != full
+        if text != lbl.cget("text"):
+            lbl.config(text=text)
 
     # ── Tooltips for engine names shortened to fit a column ──
 
@@ -150,6 +192,32 @@ class TournamentPanelMixin:
         t.tag_bind(tip, "<Motion>", lambda e: self._move_tip(e))
         t.tag_bind(tip, "<Leave>", lambda e: self._hide_tip())
         t.insert("end", name[:width - 1] + "…", tags + (tip,))
+
+    def _add_tooltip(self, w, text):
+        """Tooltip above the button `w` after a short hover. text: a string, or
+        a function returning it (for a button that changes)."""
+        job = [None]
+
+        def show(event):
+            job[0] = None
+            self._show_tip(event, text() if callable(text) else text)
+            self._tip.update_idletasks()
+            self._tip.geometry(f"+{w.winfo_rootx()}+"
+                               f"{w.winfo_rooty() - self._tip.winfo_reqheight() - 4}")
+
+        def enter(event):
+            leave()
+            job[0] = w.after(400, show, event)
+
+        def leave(event=None):
+            if job[0] is not None:
+                w.after_cancel(job[0])
+                job[0] = None
+            self._hide_tip()
+
+        w.bind("<Enter>", enter, add="+")
+        w.bind("<Leave>", leave, add="+")
+        w.bind("<Button-1>", leave, add="+")
 
     def _clear_name_tips(self, t):
         self._hide_tip()
@@ -195,7 +263,8 @@ class TournamentPanelMixin:
         if not px:
             px = lines * self._font(9).metrics("linespace") * 1.4
         cap = 15 * self._font(9).metrics("linespace") * 1.4   # scroll beyond ~14 rows
-        self._t_table_box.config(height=int(min(px, cap)) + pad)
+        self._t_auto_h = int(min(px, cap)) + pad
+        self._apply_table_height()
 
     def _render_tournament(self, snap: dict):
         """Draw a Tournament.snapshot() in the panel."""
@@ -226,6 +295,7 @@ class TournamentPanelMixin:
             playing = {snap["current"][0]: "W", snap["current"][1]: "B"}
         t = self._t_table
         t.config(state="normal", cursor="arrow")
+        table_top = t.index("@0,0")   # stays scrolled where it is
         t.delete("1.0", "end")
         self._clear_name_tips(t)
         for tag in t.tag_names():
@@ -243,10 +313,18 @@ class TournamentPanelMixin:
         t.config(tabs=(tab,))
         elo = snap.get("elo")
         self._set_elo_mode(bool(elo))
-        # Name columns as wide as the longest name (capped; longer ones are
-        # cut off with a tooltip), so the panel fits its content
+        # The panel is fitted to its content with long names capped; the names
+        # then use the width there is (more if the panel was made wider, or its
+        # other part needs more). What doesn't fit is cut off, with a tooltip
         longest = max((len(r["name"]) for r in rows), default=6)
-        nw_t, nw_r = max(6, min(17, longest)), min(14, longest)
+        cw = f_txt.measure("0")
+        rest_t = len(" 99 99 99 99") + (len(" 99999*") if elo else len(" 999.5 999.99"))
+        rest_r = len("R999" + " " + " 1-0 " + " " + " ") + max(
+            (len(e["reason"]) for e in snap["results"] if e["type"] == "game"), default=0)
+        self._t_names_args = (tab, cw, longest, rest_t, rest_r)
+        self._fit_panel_width(tab + cw * (max(6, min(17, longest)) + rest_t),
+                              cw * (2 * min(14, longest) + rest_r))
+        nw_t, nw_r = self._t_names_shown = self._name_widths()
         # Elo estimate: ranked by Elo, so points and tie-break are left out
         hdr_rest = (f"{'Engine':<{nw_t}} {'G':>2} {'W':>2} {'D':>2} {'L':>2}"
                     + (f" {'Elo':>5}" if elo else f" {'Pts':>5} {'SB':>6}"))
@@ -284,6 +362,7 @@ class TournamentPanelMixin:
             t.tag_bind(rt, "<Leave>", lambda e: self._t_table.config(cursor="arrow"))
         t.config(state="disabled")
         self._fit_table_height(len(rows) + 1)
+        t.yview(table_top)
         if elo:
             # with the engines now playing (white, black), marked in the graph
             self._t_elo_data = dict(elo, playing=snap["current"])
@@ -323,17 +402,43 @@ class TournamentPanelMixin:
             t.after_idle(lambda: t.yview_moveto(1.0))   # after a resize of the panel
         else:
             t.yview(top_line)
-        res_w = max(map(f_txt.measure, t.get("1.0", "end-1c").splitlines()), default=0)
-        self._fit_panel_width(tab + f_txt.measure(hdr_rest + ("*" if elo else "")), res_w)
+
+    def _name_widths(self) -> tuple:
+        """name_widths() at the panel's current width."""
+        tab, cw, longest, rest_t, rest_r = self._t_names_args
+        cols = getattr(self, "_cols", None)
+        w = (cols and cols[3]) or self._tw()
+        room = w - self._t_side_pad()
+        return name_widths((room - tab) // cw, (room - self._t_sb_w()) // cw,
+                           longest, rest_t, rest_r)
+
+    def _on_tpanel_resize(self, event=None):
+        self._apply_table_height()
+        # Not at once: a resize can happen while the panel is being drawn
+        if self._t_names_shown and self._t_names_job is None:
+            self._t_names_job = self.root.after(30, self._refit_names)
+
+    def _refit_names(self):
+        """Draw the panel again if its new width fits longer or shorter names."""
+        self._t_names_job = None
+        if (self._last_tournament_snap and self._tpanel_shown
+                and self._name_widths() != self._t_names_shown):
+            self._render_tournament(self._last_tournament_snap)
+
+    def _t_side_pad(self) -> int:
+        """The panel's width that isn't text: margins and the texts' padding."""
+        return 2 * 10 + 2 * int(str(self._t_table.cget("padx"))) + 4
+
+    def _t_sb_w(self) -> int:
+        """Width kept free for the results' scrollbar."""
+        return round(18 * self._scale)
 
     def _fit_panel_width(self, table_w: int, res_w: int):
         """Size the panel to its widest content: the standings or a results
         line (the results scrollbar's width is kept free)."""
-        sb_w = round(18 * self._scale)
-        text_pad = 2 * int(self._t_table.cget("padx")) + 4
         self._t_title.update_idletasks()   # its requested size after a new title
         title_w = self._t_title.winfo_reqwidth() + self._t_close.winfo_reqwidth() + 16
-        w = max(table_w + text_pad, res_w + text_pad + sb_w, title_w) + 2 * 10
+        w = max(max(table_w, res_w + self._t_sb_w()) + self._t_side_pad(), title_w + 2 * 10)
         if self._t_fit_w is None or abs(w - self._t_fit_w) > 1:
             self._t_fit_w = w
             self._update_min_size()

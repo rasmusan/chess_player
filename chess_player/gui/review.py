@@ -41,7 +41,7 @@ class ReviewMixin:
     # ── Review: step through a finished or saved game ──
 
     def _build_review_controls(self, bar, after):
-        """Step buttons (shown while reviewing) and 📂 (open a game log)."""
+        """Step buttons (shown while reviewing) and 📂 (open a tournament or game)."""
         tk = self._tk
         self._review: Optional[dict] = None
         NB = dict(font=self._font(11, family="Segoe UI Symbol", fixed=True), fg="#cccccc",
@@ -51,14 +51,17 @@ class ReviewMixin:
             bar, text="📂", font=self._font(14, family="Segoe UI Symbol", fixed=True),
             fg="#cccccc", bg="#3a3a3a", activebackground="#555555",
             activeforeground="white", disabledforeground="#555555",
-            relief="flat", padx=10, pady=4, cursor="hand2", command=self._open_game_file)
+            relief="flat", padx=10, pady=4, cursor="hand2", command=self._open_file_dialog)
+        self._add_tooltip(self._open_game_btn, "Open")
         self._open_game_btn.pack(side="left", fill="y", padx=(0, 12), after=after)
         nav = tk.Frame(bar, bg=bar.cget("bg"))
         self._review_nav = nav
         self._review_nav_after = self._open_game_btn
-        for text, step in (("⏮", "first"), ("◀", -1), ("▶", 1), ("⏭", "last")):
-            tk.Button(nav, text=text, command=lambda s=step: self._review_step(s), **NB
-                      ).pack(side="left", fill="y", padx=(0, 2))
+        for text, step, tip in (("⏮", "first", "Start"), ("◀", -1, "Back"),
+                                ("▶", 1, "Forward"), ("⏭", "last", "End")):
+            b = tk.Button(nav, text=text, command=lambda s=step: self._review_step(s), **NB)
+            b.pack(side="left", fill="y", padx=(0, 2))
+            self._add_tooltip(b, tip)
         self._gcv.bind("<Button-1>", self._review_graph_click, add="+")
 
     def _update_open_game_btn(self):
@@ -182,8 +185,42 @@ class ReviewMixin:
         i = round((e.x - ml) / pw * (n - 1))
         self._review_show(max(0, min(len(rv["nodes"]) - 1, i + 1)))
 
+    def _open_file_dialog(self):
+        """📂: ask what to open, a tournament (to continue it) or a finished game."""
+        if self._tournament_running or self.game_in_progress:
+            return
+        tk, BG = self._tk, "#1a1a1a"
+        win = tk.Toplevel(self.root)
+        win.title("Open")
+        win.configure(bg=BG, padx=24, pady=18)
+        win.resizable(False, False)
+        win.transient(self.root)
+        tk.Label(win, text="What do you want to open?", font=self._font(10),
+                 fg="#cccccc", bg=BG).pack(pady=(4, 14))
+        bf = tk.Frame(win, bg=BG)
+        bf.pack()
+
+        def _choose(open_file):
+            win.destroy()
+            open_file()
+
+        BTN = dict(font=self._font(9), bg="#3a3a3a", relief="flat", padx=12, pady=4,
+                   activebackground="#555555", cursor="hand2")
+        first = tk.Button(bf, text="Tournament", fg="#ffcc44", activeforeground="#ffdd66",
+                          command=lambda: _choose(self._open_tournament_file), **BTN)
+        first.pack(side="left", padx=(0, 8))
+        tk.Button(bf, text="Finished game", fg="#cccccc", activeforeground="white",
+                  command=lambda: _choose(self._open_game_file), **BTN
+                  ).pack(side="left", padx=(0, 8))
+        tk.Button(bf, text="Cancel", fg="#888888", activeforeground="white",
+                  command=win.destroy, **BTN).pack(side="left")
+        win.bind("<Escape>", lambda e: win.destroy())
+        self._center_dialog(win)
+        win.grab_set()
+        first.focus_set()
+
     def _open_game_file(self):
-        """📂: open a game log and step through it."""
+        """Open a game log and step through it."""
         if self._tournament_running or self.game_in_progress:
             return
         from tkinter import filedialog

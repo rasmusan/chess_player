@@ -15,6 +15,7 @@ from .engine_picker import EnginePickerMixin
 from ..game import GRAPH_METRICS
 from .graph import GraphMixin
 from .log_window import LogWindowMixin
+from .panes import PanesMixin
 from .review import ReviewMixin
 from .settings_dialog import SettingsDialogMixin
 from .tournament_dialog import TournamentDialogMixin
@@ -24,7 +25,7 @@ from ..paths import RESOURCE_DIR
 
 
 class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, EngineInfoMixin,
-               LogWindowMixin, TournamentPanelMixin, TournamentDialogMixin, ReviewMixin):
+               LogWindowMixin, TournamentPanelMixin, TournamentDialogMixin, ReviewMixin, PanesMixin):
     SQ      = 68          # board square size (px)
     GW      = 250         # eval graph panel width (px)
     LIGHT   = "#F0D9B5"
@@ -71,6 +72,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         except (TypeError, ValueError):
             fs = self.FONT_DEFAULT
         self._font_size = max(self.FONT_MIN, min(self.FONT_MAX, fs))
+        self._load_pane_sizes()
         # Board geometry; recomputed whenever the board canvas is resized
         self._sq = self.SQ
         self._bx = self._by = 0
@@ -156,50 +158,6 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._draw_graph()
         if self._last_tournament_snap:
             self._render_tournament(self._last_tournament_snap)
-
-    # ── Window layout ──
-    # The content area (board column, graph, tournament panel) is laid out by
-    # hand with place(): the board takes the largest square that fits, the
-    # graph gets the remaining width, and the tournament panel a fixed width.
-
-    def _gw_min(self) -> int:
-        return round(self.GW * self._scale)
-
-    def _tw(self) -> int:
-        if not self._tpanel_shown:
-            return 0
-        if self._t_fit_w:   # fitted to the standings and results
-            return self._t_fit_w
-        return round(self.TW * self._scale)
-
-    def _update_min_size(self):
-        """Set the content's natural size (board at its default size) and use
-        the resulting window size as the minimum: the window can only grow."""
-        self.root.update_idletasks()
-        ph = self._bf.winfo_reqheight() + self._wf.winfo_reqheight()
-        self._content.config(width=8 * self.SQ + self._gw_min() + self._ew() + self._tw(),
-                             height=8 * self.SQ + ph)
-        self.root.update_idletasks()
-        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
-
-    def _layout(self, event=None):
-        c = self._content
-        W, H = c.winfo_width(), c.winfo_height()
-        if W < 50 or H < 50:
-            return
-        ph = self._bf.winfo_reqheight() + self._wf.winfo_reqheight()
-        tw, ew = self._tw(), self._ew()
-        bs = max(8 * 16, min(H - ph, W - tw - ew - self._gw_min()))
-        gw = max(1, W - tw - ew - bs)
-        top = max(0, (H - ph - bs) // 2)
-        self._left.place(x=0, y=top, width=bs, height=bs + ph)
-        self._right.place(x=bs, y=0, width=gw, height=H)
-        if ew:
-            self._ecol.place(x=bs + gw, y=0, width=ew, height=H)
-        if tw:
-            self._tpanel.place(x=bs + gw + ew, y=0, width=tw, height=H)
-        else:
-            self._tpanel.place_forget()
 
     def _on_board_resize(self, event):
         sq = max(16, min(event.width, event.height) // 8)
@@ -294,7 +252,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             stop()
             return
         text = ("Stop the tournament?\nIt is saved — continue it later with\n"
-                "♛ Tournament → Continue from file…")
+                "📂 → Tournament")
         def _continue():
             if self._tournament_running and not self._resume_event.is_set():
                 self._on_play_pause()   # ▶
@@ -470,14 +428,23 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             glow.tk.call("lower", glow._w)   # below the labels (Canvas.lower is for items)
             glow.bind("<Configure>", lambda e, c=color: self._draw_glow(c))
             self._glows[color] = [glow, False]
-            nm = self._lbl(f, "", self._font(13, "bold"), fg=st["name"], bg=st["bg"])
-            nm.pack(side="left")
             tm = self._lbl(f, "--:--.-", self._font(16, "bold"), fg=st["clock"], bg=st["bg"])
             tm.pack(side="right", padx=(0, 14))
             # Net material captured from the opponent, left of the clock
             cp = self._lbl(f, "", self._font(12, family="Segoe UI Symbol"), fg=st["caps"],
                            bg=st["bg"])
             cp.pack(side="right", padx=(0, 10))
+            # The name gets the width that is left (packed last), and is
+            # shortened to it whenever that changes, e.g. after a capture
+            nf = tk.Frame(f, bg=st["bg"])
+            nf.pack(side="left", fill="x", expand=True)
+            nm = self._lbl(nf, "", self._font(13, "bold"), fg=st["name"], bg=st["bg"])
+            nm.pack(side="left")
+            nf.bind("<Configure>", lambda e: self._fit_player_name(nm))
+            nm.bind("<Enter>", lambda e: nm._short and self._show_tip(e, nm._full_name))
+            nm.bind("<Motion>", lambda e: nm._short and self._move_tip(e))
+            nm.bind("<Leave>", lambda e: self._hide_tip())
+            nm._full_name, nm._short = "", False
             return f, nm, tm, cp
 
         self._bf, self._bn, self._bt, self._bc = player_panel(left, chess.BLACK)
@@ -506,6 +473,7 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
         self._bind_graph_hover(self._gcv)
         # The Elo graph's own column (when moved there), right of the graphs
         self._build_elo_column(content)
+        self._build_sashes(content)
 
         # ── Bottom bars, packed bottom-up: buttons, status ──
         bf = tk.Frame(r, bg="#222222", pady=6, padx=10)
@@ -565,14 +533,14 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
 
         # Tournament setup
         self._tourn_btn = tk.Button(
-            bf, text="♛ Tournament", font=self._font(10, family="Segoe UI Symbol", fixed=True),
+            bf, text="♛", font=self._font(16, family="Segoe UI Symbol", fixed=True),
             fg="#ffcc44", bg="#3a3a3a", activebackground="#555555",
             activeforeground="#ffdd66", disabledforeground="#555555",
             relief="flat", padx=10, pady=4, cursor="hand2",
             command=self._open_tournament_dialog,
         )
         self._tourn_btn.pack(side="left", fill="y", padx=(0, 4))
-        # 📂 (open a game log) and, while stepping through a game, the step buttons
+        # 📂 (open a tournament or game) and, while stepping through a game, the step buttons
         self._build_review_controls(bf, self._tourn_btn)
 
         # Log buttons — right side (pack Black first so it lands rightmost)
@@ -590,6 +558,14 @@ class ChessGUI(SettingsDialogMixin, BoardMixin, GraphMixin, EnginePickerMixin, E
             cursor="hand2", command=lambda: self._open_log_window(self._white_engine),
         )
         self._log_btn_w.pack(side="right", fill="y", padx=(0, 6))
+
+        # By the symbol shown, for the buttons that change
+        self._add_tooltip(self._play_btn, lambda: {
+            "⏸": "Pause", "↺": "Play again"}.get(self._play_btn.cget("text"), "Play"))
+        self._add_tooltip(self._action_btn, lambda: {
+            "■": "Stop", "✓": "End tournament"}.get(self._action_btn.cget("text"), "Swap colors"))
+        self._add_tooltip(self._settings_btn, "Settings")
+        self._add_tooltip(self._tourn_btn, "Tournament")
 
 
         self._draw_board(chess.Board())

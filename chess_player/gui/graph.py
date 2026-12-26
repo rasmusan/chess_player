@@ -67,10 +67,6 @@ class GraphMixin:
         self._ecv.bind("<Configure>", lambda e: self._draw_elo_column())
         self._bind_graph_hover(self._ecv)
 
-    def _ew(self) -> int:
-        """Width of the Elo graph column (0 when not shown)."""
-        return self._gw_min() if getattr(self, "_elo_col_shown", False) else 0
-
     def _toggle_elo_column(self):
         self._elo_column = not self._elo_column
         save_gui_settings({"elo_graph_column": self._elo_column})
@@ -87,8 +83,10 @@ class GraphMixin:
         self.root.update_idletasks()
         w, h = self.root.winfo_width(), self.root.winfo_height()
         zoomed = self.root.state() == "zoomed"
-        delta = self._gw_min() if on else -self._ew()
+        delta = -self._ecol.winfo_width()
         self._elo_col_shown = on
+        if on:
+            delta = self._ew()
         self._update_min_size()
         if w > 1 and not zoomed:   # keep the other columns' widths
             self.root.geometry(f"{max(1, w + delta)}x{h}")
